@@ -5,6 +5,7 @@ const fs = require('fs');
 const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('./swagger.json');
 const { sequelize } = require('./models');
+const { ensureSchemaColumns } = require('./utils/ensureSchema');
 const { responseMiddleware, sendSuccess, sendError } = require('./utils/response');
 
 // Route controllers
@@ -13,7 +14,9 @@ const schoolRoutes = require('./routes/schools');
 const itemRoutes = require('./routes/items');
 const studentRoutes = require('./routes/students');
 const masterRoutes = require('./routes/masters');
-const syncRoutes = require('./routes/sync');
+const reportRoutes = require('./routes/reports');
+const userRoutes = require('./routes/users');
+const bundleRoutes = require('./routes/bundles');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -33,7 +36,9 @@ app.use('/api/schools', schoolRoutes);
 app.use('/api/items', itemRoutes);
 app.use('/api/students', studentRoutes);
 app.use('/api/masters', masterRoutes);
-app.use('/api/sync', syncRoutes);
+app.use('/api/reports', reportRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/bundles', bundleRoutes);
 
 // Interactive Swagger UI documentation
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument, {
@@ -90,7 +95,8 @@ app.use((err, req, res, next) => {
 });
 
 // Synchronize database tables and start HTTP server
-sequelize.sync().then(() => {
+sequelize.sync().then(async () => {
+  await ensureSchemaColumns(sequelize);
   console.log('✅ All Sequelize Models & Masters synchronized with database.');
   app.listen(PORT, () => {
     console.log(`📚 ${APP_NAME} Server is running on: http://localhost:${PORT}`);

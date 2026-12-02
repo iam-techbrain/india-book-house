@@ -13,7 +13,6 @@ import {
   Building2,
   Compass,
   FileText,
-  UserCog,
   RefreshCw,
   ShieldAlert
 } from 'lucide-react';
@@ -41,18 +40,16 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
     else if (subView === 'masters-publishers') setActiveTab('authors_publishers');
     else if (subView === 'masters-boards') setActiveTab('board_types');
     else if (subView === 'masters-curriculums') setActiveTab('curriculums');
-    else if (subView === 'masters-roles') setActiveTab('roles');
   }, [subView]);
 
-  // TanStack Query Caching for 7 Masters
+  // TanStack Query Caching for 6 Masters
   const { data: mastersData = {
     item_types: [],
     classes: [],
     subjects: [],
     authors_publishers: [],
     board_types: [],
-    curriculums: [],
-    roles: []
+    curriculums: []
   }, isLoading: loading, refetch: refetchMasters } = useQuery({
     queryKey: ['masters-all'],
     queryFn: async () => {
@@ -63,8 +60,7 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
         subjects: [],
         authors_publishers: [],
         board_types: [],
-        curriculums: [],
-        roles: []
+        curriculums: []
       };
     }
   });
@@ -78,7 +74,6 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
       if (tab === 'authors_publishers') return await mastersAPI.createPublisher({ name, type: extra || 'PUBLISHER' });
       if (tab === 'board_types') return await mastersAPI.createBoard({ name, code: extra || name });
       if (tab === 'curriculums') return await mastersAPI.createCurriculum({ name, description: extra });
-      if (tab === 'roles') return await mastersAPI.createRole({ name, description: extra });
     },
     onSuccess: (res) => {
       setSuccessMsg(res?.message || 'Record added successfully');
@@ -102,7 +97,6 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
       if (tab === 'authors_publishers') return await mastersAPI.updatePublisher(id, { name, type: extra });
       if (tab === 'board_types') return await mastersAPI.updateBoard(id, { name, code: extra });
       if (tab === 'curriculums') return await mastersAPI.updateCurriculum(id, { name, description: extra });
-      if (tab === 'roles') return await mastersAPI.updateRole(id, { name, description: extra });
     },
     onSuccess: (res) => {
       setSuccessMsg(res?.message || 'Record updated successfully');
@@ -126,7 +120,6 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
       if (tab === 'authors_publishers') return await mastersAPI.deletePublisher(id);
       if (tab === 'board_types') return await mastersAPI.deleteBoard(id);
       if (tab === 'curriculums') return await mastersAPI.deleteCurriculum(id);
-      if (tab === 'roles') return await mastersAPI.deleteRole(id);
     },
     onSuccess: (res) => {
       setSuccessMsg(res?.message || 'Deleted successfully');
@@ -150,8 +143,7 @@ export default function MastersManager({ subView = 'all', onTabChange }) {
     { id: 'subjects', label: 'Subjects', icon: <Bookmark className="w-4 h-4" /> },
     { id: 'authors_publishers', label: 'Authors / Publishers', icon: <Building2 className="w-4 h-4" /> },
     { id: 'board_types', label: 'Board Types', icon: <Compass className="w-4 h-4" /> },
-    { id: 'curriculums', label: 'Curriculums', icon: <FileText className="w-4 h-4" /> },
-    { id: 'roles', label: 'User Roles', icon: <UserCog className="w-4 h-4" /> }
+    { id: 'curriculums', label: 'Curriculums', icon: <FileText className="w-4 h-4" /> }
   ];
 
   // Open modal for adding new record

@@ -38,6 +38,19 @@ const User = sequelize.define('User', {
     type: DataTypes.STRING,
     allowNull: true
   },
+  assigned_school_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  assigned_school_name: {
+    type: DataTypes.STRING,
+    allowNull: true
+  },
+  assigned_class_ids: {
+    type: DataTypes.JSON,
+    allowNull: true,
+    defaultValue: []
+  },
   reset_token: {
     type: DataTypes.STRING,
     allowNull: true

@@ -50,12 +50,19 @@ export default function Header({ currentView, user, onToggleMobileMenu }) {
         return 'Executive Dashboard';
       case 'books':
         return 'Manage Books & Inventory';
+      case 'bundles':
+        return 'Manage School • Bundles & Kits';
+      case 'school-books-report':
+        return 'Manage School • School Wise Report';
+      case 'school-dispatch':
       case 'schools':
-        return 'Manage Schools & Reports';
+        return 'Manage School';
       case 'students':
         return 'Manage Students & Checklist';
+      case 'users':
+        return 'Manage Staff & Users';
       case 'masters-all':
-        return 'Master Data (All 7 Tables)';
+        return 'Master Data (All 6 Tables)';
       case 'masters-item-types':
         return 'Master / Item Types';
       case 'masters-classes':
@@ -68,8 +75,6 @@ export default function Header({ currentView, user, onToggleMobileMenu }) {
         return 'Master / Board Types';
       case 'masters-curriculums':
         return 'Master / Curriculums';
-      case 'masters-roles':
-        return 'Master / User Roles';
       default:
         return 'Portal';
     }

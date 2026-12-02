@@ -1,0 +1,311 @@
+{
+  "_flow_note": "End-to-End Dummy Data: 1 School (DPS-01), Class 1, 4 Items, 1 Bundle (10 packed), 1 Student (Aarav) with 3 Statuses (ISSUED, PENDING, DECLINED) & Separate Other Items",
+  "master_item_types": [
+    { "id": 1, "name": "BOOK" },
+    { "id": 2, "name": "COPY" },
+    { "id": 3, "name": "PEN" }
+  ],
+  "master_classes": [
+    { "id": 1, "name": "Class 1", "class_number": 1 }
+  ],
+  "schools": [
+    {
+      "id": 1,
+      "code": "DPS-01",
+      "name": "Delhi Public School",
+      "board_type": "CBSE",
+      "curriculum": "NCERT",
+      "status": "ACTIVE"
+    }
+  ],
+  "users": [
+    {
+      "id": 2,
+      "name": "Rahul Kumar",
+      "email": "rahul@school.com",
+      "role": "staff",
+      "assigned_school_id": 1,
+      "assigned_school_name": "Delhi Public School",
+      "assigned_class_ids": [1]
+    }
+  ],
+  "items_main_warehouse": [
+    {
+      "id": 101,
+      "item_code": "BK-C1-01",
+      "name": "Marigold (English)",
+      "item_type": "BOOK",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "subject": "English",
+      "author_publisher": "NCERT",
+      "price": 65,
+      "initial_stock": 50,
+      "sent_to_schools_or_bundles": 10,
+      "stock_qty": 40
+    },
+    {
+      "id": 102,
+      "item_code": "BK-C1-02",
+      "name": "Math-Magic Class 1",
+      "item_type": "BOOK",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "subject": "Mathematics",
+      "author_publisher": "NCERT",
+      "price": 80,
+      "initial_stock": 50,
+      "sent_to_schools_or_bundles": 10,
+      "stock_qty": 40
+    },
+    {
+      "id": 103,
+      "item_code": "COPY-C1-01",
+      "name": "4-Line English Notebook (120 Pgs)",
+      "item_type": "COPY",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "subject": null,
+      "author_publisher": "Classmate",
+      "price": 40,
+      "initial_stock": 100,
+      "sent_to_schools_or_bundles": 20,
+      "stock_qty": 80
+    },
+    {
+      "id": 104,
+      "item_code": "PEN-01",
+      "name": "Tri-Grip Blue Pen Box",
+      "item_type": "PEN",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "subject": null,
+      "author_publisher": "Reynolds",
+      "price": 60,
+      "initial_stock": 40,
+      "sent_to_schools_or_bundles": 5,
+      "stock_qty": 35
+    }
+  ],
+  "book_bundles": [
+    {
+      "id": 1,
+      "bundle_code": "BND-DPS-C1",
+      "bundle_name": "DPS Class 1 Full Kit",
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "bundle_price": 225,
+      "prepared_qty": 10,
+      "issued_qty": 1,
+      "remaining_qty": 9,
+      "status": "ACTIVE"
+    }
+  ],
+  "book_bundle_items": [
+    {
+      "id": 1,
+      "bundle_id": 1,
+      "item_id": 101,
+      "item_code": "BK-C1-01",
+      "item_name": "Marigold (English)",
+      "item_type": "BOOK",
+      "price": 65,
+      "qty_per_bundle": 1
+    },
+    {
+      "id": 2,
+      "bundle_id": 1,
+      "item_id": 102,
+      "item_code": "BK-C1-02",
+      "item_name": "Math-Magic Class 1",
+      "item_type": "BOOK",
+      "price": 80,
+      "qty_per_bundle": 1
+    },
+    {
+      "id": 3,
+      "bundle_id": 1,
+      "item_id": 103,
+      "item_code": "COPY-C1-01",
+      "item_name": "4-Line English Notebook (120 Pgs)",
+      "item_type": "COPY",
+      "price": 40,
+      "qty_per_bundle": 2
+    }
+  ],
+  "school_stocks": [
+    {
+      "id": 1,
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "item_id": 101,
+      "item_code": "BK-C1-01",
+      "item_name": "Marigold (English)",
+      "dispatched_qty": 10,
+      "sold_qty": 1,
+      "returned_qty": 0,
+      "remaining_qty": 9
+    },
+    {
+      "id": 2,
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "item_id": 102,
+      "item_code": "BK-C1-02",
+      "item_name": "Math-Magic Class 1",
+      "dispatched_qty": 10,
+      "sold_qty": 0,
+      "returned_qty": 0,
+      "remaining_qty": 10
+    },
+    {
+      "id": 3,
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "item_id": 103,
+      "item_code": "COPY-C1-01",
+      "item_name": "4-Line English Notebook (120 Pgs)",
+      "dispatched_qty": 20,
+      "sold_qty": 0,
+      "returned_qty": 0,
+      "remaining_qty": 20
+    },
+    {
+      "id": 4,
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "item_id": 104,
+      "item_code": "PEN-01",
+      "item_name": "Tri-Grip Blue Pen Box",
+      "dispatched_qty": 5,
+      "sold_qty": 1,
+      "returned_qty": 0,
+      "remaining_qty": 4
+    }
+  ],
+  "students": [
+    {
+      "id": 1,
+      "student_id": "DPS-C1-001",
+      "student_name": "Aarav Sharma",
+      "father_name": "Rajesh Sharma",
+      "school_id": 1,
+      "school_name": "Delhi Public School",
+      "class_id": 1,
+      "class_grade": "Class 1",
+      "section": "A",
+      "bundle_id": 1,
+      "bundle_code": "BND-DPS-C1",
+      "bundle_name": "DPS Class 1 Full Kit",
+      "bucket": {
+        "bundle_items": [
+          {
+            "item_id": 101,
+            "code": "BK-C1-01",
+            "name": "Marigold (English)",
+            "item_type": "BOOK",
+            "qty": 1,
+            "price": 65,
+            "status": "ISSUED",
+            "status_label": "Issued (Given to Student)",
+            "subtotal": 65
+          },
+          {
+            "item_id": 102,
+            "code": "BK-C1-02",
+            "name": "Math-Magic Class 1",
+            "item_type": "BOOK",
+            "qty": 1,
+            "price": 80,
+            "status": "PENDING",
+            "status_label": "Pending (Yet to Give)",
+            "subtotal": 0
+          },
+          {
+            "item_id": 103,
+            "code": "COPY-C1-01",
+            "name": "4-Line English Notebook (120 Pgs)",
+            "item_type": "COPY",
+            "qty": 2,
+            "price": 40,
+            "status": "DECLINED",
+            "status_label": "Declined (Not Wanted by Student)",
+            "subtotal": 0
+          }
+        ],
+        "other_items": [
+          {
+            "item_id": 104,
+            "code": "PEN-01",
+            "name": "Tri-Grip Blue Pen Box",
+            "item_type": "PEN",
+            "qty": 1,
+            "price": 60,
+            "status": "ISSUED",
+            "status_label": "Issued (Extra Item Purchased)",
+            "subtotal": 60
+          }
+        ]
+      },
+      "status_summary": {
+        "issued_items_count": 2,
+        "pending_items_count": 1,
+        "declined_items_count": 1
+      },
+      "total_payment": 125,
+      "concession": 0,
+      "net_payable": 125,
+      "paid_amount": 100,
+      "due_amount": 25,
+      "payment_status": "PARTIAL"
+    }
+  ],
+  "school_dispatch_logs": [
+    {
+      "id": 1,
+      "school_id": 1,
+      "item_code": "BK-C1-01",
+      "action_type": "DISPATCH_IN",
+      "qty_change": 10,
+      "previous_stock": 0,
+      "new_stock": 10,
+      "staff_name": "Rahul Kumar",
+      "remarks": "Bundle packed: DPS Class 1 Full Kit (x10)"
+    },
+    {
+      "id": 2,
+      "school_id": 1,
+      "item_code": "PEN-01",
+      "action_type": "DISPATCH_IN",
+      "qty_change": 5,
+      "previous_stock": 0,
+      "new_stock": 5,
+      "staff_name": "Rahul Kumar",
+      "remarks": "Extra loose stationery sent to school"
+    },
+    {
+      "id": 3,
+      "school_id": 1,
+      "item_code": "BK-C1-01",
+      "action_type": "STUDENT_SALE",
+      "qty_change": -1,
+      "previous_stock": 10,
+      "new_stock": 9,
+      "staff_name": "Rahul Kumar",
+      "remarks": "Issued to DPS-C1-001 (Aarav Sharma)"
+    },
+    {
+      "id": 4,
+      "school_id": 1,
+      "item_code": "PEN-01",
+      "action_type": "STUDENT_SALE",
+      "qty_change": -1,
+      "previous_stock": 5,
+      "new_stock": 4,
+      "staff_name": "Rahul Kumar",
+      "remarks": "Issued extra item to DPS-C1-001 (Aarav Sharma)"
+    }
+  ]
+}

@@ -47,15 +47,15 @@ export default function Sidebar({
     { id: 'masters-subjects', label: 'Subjects', icon: <Bookmark className="w-4 h-4" /> },
     { id: 'masters-publishers', label: 'Authors / Publishers', icon: <Building2 className="w-4 h-4" /> },
     { id: 'masters-boards', label: 'Board Types (CBSE/ICSE)', icon: <Compass className="w-4 h-4" /> },
-    { id: 'masters-curriculums', label: 'Curriculums (NCERT)', icon: <FileText className="w-4 h-4" /> },
-    { id: 'masters-roles', label: 'User Roles', icon: <UserCog className="w-4 h-4" /> }
+    { id: 'masters-curriculums', label: 'Curriculums (NCERT)', icon: <FileText className="w-4 h-4" /> }
   ];
 
   const mainNav = [
     { id: 'dashboard', label: 'Dashboard & Reports', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'books', label: 'Manage Books & Items', icon: <BookOpen className="w-5 h-5" /> },
-    { id: 'schools', label: 'Manage Schools & Reports', icon: <School className="w-5 h-5" /> },
-    { id: 'students', label: 'Manage Students & Checklist', icon: <GraduationCap className="w-5 h-5" /> }
+    { id: 'schools', label: 'Manage School', icon: <School className="w-5 h-5" /> },
+    { id: 'students', label: 'Manage Students & Checklist', icon: <GraduationCap className="w-5 h-5" /> },
+    { id: 'users', label: 'Manage Staff & Users', icon: <UserCog className="w-5 h-5" /> }
   ];
 
   const handleNavClick = (viewId) => {
@@ -161,7 +161,7 @@ export default function Sidebar({
                       : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
-                  <span>Overview (All 7 Masters)</span>
+                  <span>Overview (All 6 Masters)</span>
                 </button>
                 {masterSublinks.map((sub) => (
                   <button
@@ -186,22 +186,31 @@ export default function Sidebar({
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">
               Operations
             </div>
-            {mainNav.slice(1).map((item) => (
-              <button
-                key={item.id}
-                onClick={() => handleNavClick(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
-                  currentView === item.id
-                    ? 'bg-blue-50 text-blue-700 shadow-xs border border-blue-200/60'
-                    : 'hover:bg-slate-50 hover:text-slate-900 text-slate-600'
-                }`}
-              >
-                <span className={currentView === item.id ? 'text-blue-600' : 'text-slate-400'}>
-                  {item.icon}
-                </span>
-                <span className="truncate">{item.label}</span>
-              </button>
-            ))}
+            {mainNav.slice(1).map((item) => {
+              const isActive =
+                currentView === item.id ||
+                (item.id === 'schools' && (
+                  currentView === 'bundles' ||
+                  currentView === 'school-dispatch' ||
+                  currentView === 'school-books-report'
+                ));
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleNavClick(item.id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
+                    isActive
+                      ? 'bg-blue-50 text-blue-700 shadow-xs border border-blue-200/60'
+                      : 'hover:bg-slate-50 hover:text-slate-900 text-slate-600'
+                  }`}
+                >
+                  <span className={isActive ? 'text-blue-600' : 'text-slate-400'}>
+                    {item.icon}
+                  </span>
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

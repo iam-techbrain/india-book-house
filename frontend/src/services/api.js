@@ -9,11 +9,14 @@ const api = axios.create({
   }
 });
 
-// Attach JWT token to requests if available
+// Attach JWT token and ensure FormData requests let browser set multipart boundary
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('ibh_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (config.data instanceof FormData && config.headers) {
+    delete config.headers['Content-Type'];
   }
   return config;
 });
@@ -37,7 +40,8 @@ api.interceptors.response.use(
 export const authAPI = {
   login: (credentials) => api.post('/auth/login', credentials),
   register: (userData) => api.post('/auth/register', userData),
-  me: () => api.get('/auth/me')
+  me: () => api.get('/auth/me'),
+  getUsers: () => api.get('/auth/users')
 };
 
 export const mastersAPI = {
@@ -71,12 +75,7 @@ export const mastersAPI = {
   getCurriculums: () => api.get('/masters/curriculums'),
   createCurriculum: (data) => api.post('/masters/curriculums', data),
   updateCurriculum: (id, data) => api.put(`/masters/curriculums/${id}`, data),
-  deleteCurriculum: (id) => api.delete(`/masters/curriculums/${id}`),
-  // Roles
-  getRoles: () => api.get('/masters/roles'),
-  createRole: (data) => api.post('/masters/roles', data),
-  updateRole: (id, data) => api.put(`/masters/roles/${id}`, data),
-  deleteRole: (id) => api.delete(`/masters/roles/${id}`)
+  deleteCurriculum: (id) => api.delete(`/masters/curriculums/${id}`)
 };
 
 export const schoolsAPI = {
@@ -90,25 +89,46 @@ export const schoolsAPI = {
 export const itemsAPI = {
   getAll: (params) => api.get('/items', { params }),
   getById: (id) => api.get(`/items/${id}`),
+  getHistory: (id) => api.get(`/items/${id}/history`),
+  addStock: (id, data) => api.post(`/items/${id}/add-stock`, data),
   create: (data) => api.post('/items', data),
   update: (id, data) => api.put(`/items/${id}`, data),
   delete: (id) => api.delete(`/items/${id}`),
   downloadTemplate: () => `${API_BASE_URL}/items/template`,
-  uploadExcel: (formData) => api.post('/items/upload-excel', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' }
-  })
+  uploadExcel: (formData) => api.post('/items/upload-excel', formData)
 };
 
 export const studentsAPI = {
   getRoster: (params) => api.get('/students', { params }),
+  getSchoolList: (params) => api.get('/students/school-list', { params }),
   getById: (id) => api.get(`/students/${id}`),
   register: (data) => api.post('/students', data),
+  update: (id, data) => api.put(`/students/${id}`, data),
   updateChecklist: (id, data) => api.patch(`/students/${id}/checklist`, data),
   delete: (id) => api.delete(`/students/${id}`),
   downloadTemplate: () => `${API_BASE_URL}/students/template`,
-  uploadExcel: (formData) => api.post('/students/upload-excel', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' }
-  })
+  uploadExcel: (formData) => api.post('/students/upload-excel', formData)
+};
+
+export const reportsAPI = {
+  getSchoolBooks: (params) => api.get('/reports/school-books', { params }),
+  getStockLogs: (params) => api.get('/reports/stock-logs', { params })
+};
+
+export const usersAPI = {
+  getAll: () => api.get('/users'),
+  create: (data) => api.post('/users', data),
+  update: (id, data) => api.put(`/users/${id}`, data),
+  delete: (id) => api.delete(`/users/${id}`)
+};
+
+export const bundlesAPI = {
+  getAll: (params) => api.get('/bundles', { params }),
+  getLogs: (params) => api.get('/bundles/logs', { params }),
+  create: (data) => api.post('/bundles', data),
+  prepareMore: (id, data) => api.post(`/bundles/${id}/prepare`, data),
+  applyToStudent: (id, data) => api.post(`/bundles/${id}/apply-to-student`, data),
+  delete: (id) => api.delete(`/bundles/${id}`)
 };
 
 export default api;

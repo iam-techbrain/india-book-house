@@ -56,6 +56,14 @@ const Item = sequelize.define('Item', {
   status: {
     type: DataTypes.STRING,
     defaultValue: 'ACTIVE'
+  },
+  school_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  school_name: {
+    type: DataTypes.STRING,
+    allowNull: true
   }
 }, {
   tableName: 'items',

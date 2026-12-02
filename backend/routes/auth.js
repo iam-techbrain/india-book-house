@@ -2,15 +2,40 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { User } = require('../models');
+const { User, School } = require('../models');
 const { sendSuccess, sendError } = require('../utils/response');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'india-book-house-secret-key-2026';
 
+// Normalize class IDs array
+function normalizeClassIds(raw) {
+  let list = raw;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch (e) { list = []; }
+  }
+  if (!Array.isArray(list)) return [];
+  const unique = new Set();
+  for (const val of list) {
+    const num = parseInt(val);
+    if (!isNaN(num) && num > 0) unique.add(num);
+  }
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
 // Register a new user account
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, role, address, mobile_no, message_email } = req.body;
+    const {
+      name,
+      email,
+      password,
+      role,
+      address,
+      mobile_no,
+      message_email,
+      assigned_school_id,
+      assigned_class_ids
+    } = req.body;
 
     if (!name || !email || !password) {
       return sendError(res, 'Name, email, and password are required', 400);
@@ -23,6 +48,16 @@ router.post('/register', async (req, res) => {
     if (existingUser) {
       return sendError(res, 'An account with this email already exists', 409);
     }
+
+    let schoolObj = null;
+    if (assigned_school_id) {
+      const parsedSid = parseInt(assigned_school_id);
+      if (!isNaN(parsedSid) && parsedSid > 0) {
+        schoolObj = await School.findByPk(parsedSid);
+      }
+    }
+
+    const classIds = normalizeClassIds(assigned_class_ids);
 
     // Hash password with bcrypt
     const salt = await bcrypt.genSalt(10);
@@ -37,12 +72,21 @@ router.post('/register', async (req, res) => {
       role: userRole,
       address: address ? address.trim() : null,
       mobile_no: mobile_no ? mobile_no.trim() : null,
-      message_email: message_email ? message_email.trim() : cleanEmail
+      message_email: message_email ? message_email.trim() : cleanEmail,
+      assigned_school_id: schoolObj ? schoolObj.id : null,
+      assigned_school_name: schoolObj ? schoolObj.name : null,
+      assigned_class_ids: classIds
     });
 
     // Generate JWT token valid for 7 days
     const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
+      {
+        id: newUser.id,
+        email: newUser.email,
+        role: newUser.role,
+        name: newUser.name,
+        assigned_school_id: newUser.assigned_school_id
+      },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -55,6 +99,9 @@ router.post('/register', async (req, res) => {
       address: newUser.address,
       mobile_no: newUser.mobile_no,
       message_email: newUser.message_email,
+      assigned_school_id: newUser.assigned_school_id,
+      assigned_school_name: newUser.assigned_school_name,
+      assigned_class_ids: normalizeClassIds(newUser.assigned_class_ids),
       token
     }, 'User registered successfully', 201);
   } catch (error) {
@@ -87,7 +134,13 @@ router.post('/login', async (req, res) => {
 
     // Generate authentication token
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role, name: user.name },
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        name: user.name,
+        assigned_school_id: user.assigned_school_id
+      },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -100,6 +153,9 @@ router.post('/login', async (req, res) => {
       address: user.address,
       mobile_no: user.mobile_no,
       message_email: user.message_email,
+      assigned_school_id: user.assigned_school_id,
+      assigned_school_name: user.assigned_school_name,
+      assigned_class_ids: normalizeClassIds(user.assigned_class_ids),
       token
     }, 'Login successful', 200);
   } catch (error) {
@@ -192,7 +248,19 @@ router.get('/me', async (req, res) => {
     const decoded = jwt.verify(token, JWT_SECRET);
 
     const user = await User.findByPk(decoded.id, {
-      attributes: ['id', 'name', 'email', 'role', 'address', 'mobile_no', 'message_email', 'createdAt']
+      attributes: [
+        'id',
+        'name',
+        'email',
+        'role',
+        'address',
+        'mobile_no',
+        'message_email',
+        'assigned_school_id',
+        'assigned_school_name',
+        'assigned_class_ids',
+        'createdAt'
+      ]
     });
 
     if (!user) {
@@ -202,6 +270,35 @@ router.get('/me', async (req, res) => {
     return sendSuccess(res, user, 'User profile fetched successfully', 200);
   } catch (err) {
     return sendError(res, 'Invalid or expired token', 401, err.message);
+  }
+});
+
+// List registered users/staff for assignment dropdowns
+router.get('/users', async (req, res) => {
+  try {
+    const users = await User.findAll({
+      attributes: [
+        'id',
+        'name',
+        'email',
+        'role',
+        'mobile_no',
+        'assigned_school_id',
+        'assigned_school_name',
+        'assigned_class_ids'
+      ],
+      order: [['role', 'DESC'], ['name', 'ASC']]
+    });
+    const normalized = users.map((u) => {
+      const json = u.toJSON();
+      return {
+        ...json,
+        assigned_class_ids: normalizeClassIds(json.assigned_class_ids)
+      };
+    });
+    return sendSuccess(res, normalized, 'Staff & users fetched successfully', 200);
+  } catch (error) {
+    return sendError(res, 'Failed to fetch staff list', 500, error.message);
   }
 });
 

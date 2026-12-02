@@ -5,13 +5,13 @@ const {
   School,
   Item,
   Student,
+  StudentItem,
   ItemType,
   ClassGrade,
   Subject,
   AuthorPublisher,
   BoardType,
-  Curriculum,
-  Role
+  Curriculum
 } = require('./models');
 
 // Seed exactly 2 records per table for clean structure demonstration
@@ -72,14 +72,7 @@ async function seedDatabase() {
     ]);
     console.log('✅ Curriculums seeded: 2 rows');
 
-    // 8. Role master (2 rows)
-    await Role.bulkCreate([
-      { name: 'admin', description: 'System Administrator with full access' },
-      { name: 'staff', description: 'Operational staff for inventory and rosters' }
-    ]);
-    console.log('✅ User Roles seeded: 2 rows');
-
-    // 9. School table (2 rows)
+    // 8. School table (2 rows)
     const schools = await School.bulkCreate([
       { code: 'DPS-01', name: 'Delhi Public School', address: 'Sector 4, Bokaro / New Delhi', board_type: 'CBSE', curriculum: 'NCERT', status: 'ACTIVE' },
       { code: 'SXS-01', name: 'St. Xavier School', address: 'Civil Lines, Delhi', board_type: 'ICSE', curriculum: 'NCERT', status: 'ACTIVE' }
@@ -93,19 +86,8 @@ async function seedDatabase() {
     ]);
     console.log('✅ Items seeded: 2 rows');
 
-    // Standard syllabus kit items for Class 1
-    const sampleKit = [
-      { id: items[0].id, code: items[0].item_code, name: items[0].name, item_type: items[0].item_type, subject: items[0].subject, price: 65, qty: 1, subtotal: 65, purchased: true, status: 'YES', reason: 'Purchased' },
-      { id: items[1].id, code: items[1].item_code, name: items[1].name, item_type: items[1].item_type, subject: null, price: 40, qty: 1, subtotal: 40, purchased: true, status: 'YES', reason: 'Purchased' }
-    ];
-
-    const partialKit = [
-      { id: items[0].id, code: items[0].item_code, name: items[0].name, item_type: items[0].item_type, subject: items[0].subject, price: 65, qty: 1, subtotal: 0, purchased: false, status: 'NO', reason: 'Pending Selection' },
-      { id: items[1].id, code: items[1].item_code, name: items[1].name, item_type: items[1].item_type, subject: null, price: 40, qty: 1, subtotal: 40, purchased: true, status: 'YES', reason: 'Purchased' }
-    ];
-
-    // 11. Student table (2  rows)
-    await Student.bulkCreate([
+    // 11. Student master profiles (2 rows)
+    const seededStudents = await Student.bulkCreate([
       {
         entry_date: '2026-11-21',
         school_id: schools[0].id,
@@ -118,7 +100,6 @@ async function seedDatabase() {
         student_name: 'Aarav Sharma',
         father_name: 'Rajesh Sharma',
         email: 'aarav@example.com',
-        items_json: sampleKit,
         total_payment: 105,
         concession: 0,
         concession_reason: null,
@@ -139,7 +120,6 @@ async function seedDatabase() {
         student_name: 'Diya Patel',
         father_name: 'Suresh Patel',
         email: 'diya@example.com',
-        items_json: partialKit,
         total_payment: 40,
         concession: 0,
         concession_reason: null,
@@ -149,7 +129,13 @@ async function seedDatabase() {
         payment_status: 'PARTIAL'
       }
     ]);
-    console.log('✅ Students seeded: 2 rows');
+    await StudentItem.bulkCreate([
+      { student_pk: seededStudents[0].id, student_id: seededStudents[0].student_id, school_id: schools[0].id, class_id: 1, item_id: items[0].id, item_code: items[0].item_code, item_name: items[0].name, item_type: items[0].item_type, subject: items[0].subject, source_type: 'BUNDLE', qty: 1, price: 65, status: 'ISSUED', subtotal: 65 },
+      { student_pk: seededStudents[0].id, student_id: seededStudents[0].student_id, school_id: schools[0].id, class_id: 1, item_id: items[1].id, item_code: items[1].item_code, item_name: items[1].name, item_type: items[1].item_type, subject: null, source_type: 'BUNDLE', qty: 1, price: 40, status: 'ISSUED', subtotal: 40 },
+      { student_pk: seededStudents[1].id, student_id: seededStudents[1].student_id, school_id: schools[0].id, class_id: 1, item_id: items[0].id, item_code: items[0].item_code, item_name: items[0].name, item_type: items[0].item_type, subject: items[0].subject, source_type: 'BUNDLE', qty: 1, price: 65, status: 'PENDING', subtotal: 0 },
+      { student_pk: seededStudents[1].id, student_id: seededStudents[1].student_id, school_id: schools[0].id, class_id: 1, item_id: items[1].id, item_code: items[1].item_code, item_name: items[1].name, item_type: items[1].item_type, subject: null, source_type: 'BUNDLE', qty: 1, price: 40, status: 'ISSUED', subtotal: 40 }
+    ]);
+    console.log('✅ Students seeded: 2 master rows + 4 normalized student_items rows');
 
     console.log('\n🎉 Finished! Exactly 2 records seeded per table.');
     process.exit(0);

@@ -1,7 +1,7 @@
 const { DataTypes } = require('sequelize');
 const sequelize = require('../database');
 
-// Student model with class-section roster details, JSON kit checklist and fee accounting
+// Student master profile model with class-section details & fee accounting (line items stored in student_items)
 const Student = sequelize.define('Student', {
   id: {
     type: DataTypes.INTEGER,
@@ -46,6 +46,18 @@ const Student = sequelize.define('Student', {
     type: DataTypes.STRING,
     defaultValue: 'NCERT'
   },
+  bundle_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  bundle_code: {
+    type: DataTypes.STRING,
+    allowNull: true
+  },
+  bundle_name: {
+    type: DataTypes.STRING,
+    allowNull: true
+  },
   student_id: {
     type: DataTypes.STRING,
     allowNull: false
@@ -61,11 +73,6 @@ const Student = sequelize.define('Student', {
   email: {
     type: DataTypes.STRING,
     allowNull: true
-  },
-  items_json: {
-    type: DataTypes.JSON,
-    allowNull: false,
-    defaultValue: []
   },
   total_payment: {
     type: DataTypes.FLOAT,

@@ -8,25 +8,21 @@ const {
   AuthorPublisher,
   BoardType,
   Curriculum,
-  Role,
   Item,
-  School,
-  Student,
-  User
+  School
 } = require('../models');
 const { sendSuccess, sendError } = require('../utils/response');
 
-// Fetch all 7 master lookup tables in one call for dropdowns
+// Fetch all 6 active master lookup tables in one call for dropdowns
 router.get('/all', async (req, res) => {
   try {
-    const [itemTypes, classes, subjects, publishers, boards, curriculums, roles] = await Promise.all([
+    const [itemTypes, classes, subjects, publishers, boards, curriculums] = await Promise.all([
       ItemType.findAll({ order: [['id', 'ASC']] }),
       ClassGrade.findAll({ order: [['id', 'ASC']] }),
       Subject.findAll({ order: [['name', 'ASC']] }),
       AuthorPublisher.findAll({ order: [['name', 'ASC']] }),
       BoardType.findAll({ order: [['id', 'ASC']] }),
-      Curriculum.findAll({ order: [['id', 'ASC']] }),
-      Role.findAll({ order: [['id', 'ASC']] })
+      Curriculum.findAll({ order: [['id', 'ASC']] })
     ]);
 
     return sendSuccess(res, {
@@ -35,8 +31,7 @@ router.get('/all', async (req, res) => {
       subjects,
       authors_publishers: publishers,
       board_types: boards,
-      curriculums,
-      roles
+      curriculums
     }, 'All master tables fetched successfully', 200);
   } catch (error) {
     return sendError(res, 'Failed to fetch master lookup tables', 500, error.message);
@@ -518,85 +513,6 @@ router.delete('/curriculums/:id', async (req, res) => {
     return sendSuccess(res, null, `Curriculum "${record.name}" deleted successfully`, 200);
   } catch (err) {
     return sendError(res, 'Failed to delete Curriculum', 500, err.message);
-  }
-});
-
-// 7. Roles: Fetch all
-router.get('/roles', async (req, res) => {
-  try {
-    const data = await Role.findAll({ order: [['id', 'ASC']] });
-    return sendSuccess(res, data, 'Roles fetched successfully', 200, { total: data.length });
-  } catch (err) {
-    return sendError(res, 'Failed to fetch roles', 500, err.message);
-  }
-});
-
-// 7. Roles: Create new
-router.post('/roles', async (req, res) => {
-  try {
-    const { name, description } = req.body;
-    if (!name) return sendError(res, 'name is required', 400);
-
-    const cleanName = name.trim().toLowerCase();
-    const existing = await Role.findOne({ where: { name: cleanName } });
-    if (existing) return sendError(res, `Role "${cleanName}" already exists`, 409);
-
-    const created = await Role.create({ name: cleanName, description: description ? description.trim() : null });
-    return sendSuccess(res, created, 'Role created successfully', 201);
-  } catch (err) {
-    return sendError(res, 'Failed to create Role', 500, err.message);
-  }
-});
-
-// 7. Roles: Update
-router.put('/roles/:id', async (req, res) => {
-  try {
-    const record = await Role.findByPk(req.params.id);
-    if (!record) return sendError(res, 'Role not found', 404);
-
-    const { name, description } = req.body;
-    const oldName = record.name;
-    const cleanName = name ? name.trim().toLowerCase() : record.name;
-
-    if (cleanName !== oldName) {
-      const existing = await Role.findOne({ where: { name: cleanName } });
-      if (existing) return sendError(res, `Role "${cleanName}" already exists`, 409);
-      await User.update({ role: cleanName }, { where: { role: oldName } });
-    }
-
-    await record.update({
-      name: cleanName,
-      description: description !== undefined ? (description ? description.trim() : null) : record.description
-    });
-    return sendSuccess(res, record, `Role "${record.name}" updated successfully`, 200);
-  } catch (err) {
-    return sendError(res, 'Failed to update Role', 500, err.message);
-  }
-});
-
-// 7. Roles: Delete with dependency check
-router.delete('/roles/:id', async (req, res) => {
-  try {
-    const record = await Role.findByPk(req.params.id);
-    if (!record) return sendError(res, 'Role not found', 404);
-
-    // Verify if any users are assigned to this role
-    const usersCount = await User.count({ where: { role: record.name } });
-    if (usersCount > 0) {
-      return sendError(
-        res,
-        `DELETION BLOCKED: Cannot delete Role "${record.name}" because ${usersCount} users are currently assigned this role.`,
-        400,
-        `Dependent users exist (${usersCount} users)`,
-        null,
-        { blocked: true, dependentCount: usersCount }
-      );
-    }
-
-    await record.destroy();
-    return sendSuccess(res, null, `Role "${record.name}" deleted successfully`, 200);
-  } catch (err) {
-    return sendError(res, 'Failed to delete Role', 500, err.message);
   }
 });
 

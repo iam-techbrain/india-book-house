@@ -16,12 +16,26 @@ import {
   FileSpreadsheet,
   Eye,
   BookOpen,
-  School
+  School,
+  Trash2,
+  List,
+  Receipt,
+  Edit2
 } from 'lucide-react';
-import { studentsAPI, schoolsAPI, mastersAPI } from '../../services/api';
+import { studentsAPI, schoolsAPI, mastersAPI, bundlesAPI } from '../../services/api';
+import StudentBillModal from './StudentBillModal';
 
 export default function StudentsManager() {
   const queryClient = useQueryClient();
+
+  const [activeTab, setActiveTab] = useState('checklist');
+
+  // School-Wise Student List Filters
+  const [listSchoolId, setListSchoolId] = useState('ALL');
+  const [listClassId, setListClassId] = useState('');
+  const [listSectionId, setListSectionId] = useState('');
+  const [listPaymentStatus, setListPaymentStatus] = useState('');
+  const [listSearch, setListSearch] = useState('');
 
   // Active form filter selections
   const [schoolId, setSchoolId] = useState('');
@@ -66,6 +80,20 @@ export default function StudentsManager() {
   const [concession, setConcession] = useState(0);
   const [concessionReason, setConcessionReason] = useState('');
   const [paidAmount, setPaidAmount] = useState(0);
+  const [billStudent, setBillStudent] = useState(null);
+
+  // Edit Student Modal State
+  const [editingStudent, setEditingStudent] = useState(null);
+  const [editStudentForm, setEditStudentForm] = useState({
+    student_id: '',
+    student_name: '',
+    father_name: '',
+    email: '',
+    school_id: '',
+    class_id: 1,
+    section_id: 1,
+    remarks: ''
+  });
 
   // Register Student Modal
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
@@ -74,7 +102,8 @@ export default function StudentsManager() {
     student_name: '',
     father_name: '',
     email: '',
-    auto_check_all: false
+    auto_check_all: false,
+    bundle_id: ''
   });
 
   // Excel Roster Upload State
@@ -83,8 +112,18 @@ export default function StudentsManager() {
   const [uploadFile, setUploadFile] = useState(null);
   const [uploadStatus, setUploadStatus] = useState(null);
 
+  // Current logged-in user (used for assigned school & class filtering)
+  const loggedUser = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('ibh_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }, []);
+
   // TanStack Query for Schools Dropdown (Cached)
-  const { data: schools = [] } = useQuery({
+  const { data: allSchools = [] } = useQuery({
     queryKey: ['schools'],
     queryFn: async () => {
       const res = await schoolsAPI.getAll();
@@ -92,23 +131,59 @@ export default function StudentsManager() {
     }
   });
 
+  // Restrict schools for non-admin staff when assigned_school_id is set
+  const schools = useMemo(() => {
+    if (loggedUser && loggedUser.role !== 'admin' && loggedUser.assigned_school_id) {
+      const assignedOnly = allSchools.filter((s) => Number(s.id) === Number(loggedUser.assigned_school_id));
+      if (assignedOnly.length > 0) return assignedOnly;
+    }
+    return allSchools;
+  }, [allSchools, loggedUser]);
+
   // Set default school when schools list is loaded
   useEffect(() => {
     if (schools.length > 0) {
+      const preferredSchool = (loggedUser?.assigned_school_id &&
+        schools.find((s) => Number(s.id) === Number(loggedUser.assigned_school_id))) || schools[0];
       const isValidCurrentSchool = schools.some((s) => s.id === Number(schoolId));
       if (!schoolId || !isValidCurrentSchool) {
-        setSchoolId(schools[0].id);
-        setAppliedFilters((prev) => ({ ...prev, schoolId: schools[0].id }));
+        setSchoolId(preferredSchool.id);
+        setAppliedFilters((prev) => ({ ...prev, schoolId: preferredSchool.id }));
       }
       const isValidUploadSchool = schools.some((s) => s.id === Number(uploadSchoolId));
       if (!uploadSchoolId || !isValidUploadSchool) {
-        setUploadSchoolId(String(schools[0].id));
+        setUploadSchoolId(String(preferredSchool.id));
+      }
+      if (loggedUser && loggedUser.role !== 'admin' && loggedUser.assigned_school_id) {
+        setListSchoolId(String(loggedUser.assigned_school_id));
       }
     }
-  }, [schools, schoolId, uploadSchoolId]);
+  }, [schools, schoolId, uploadSchoolId, loggedUser]);
 
   // Current selected school object for curriculum & board auto-detection
   const currentSchool = schools.find((s) => s.id === Number(schoolId)) || schools[0];
+
+  // Available classes: universal across schools, scoped for non-admin staff if assigned_class_ids is set
+  const availableClassesList = useMemo(() => {
+    let list = classesList;
+    if (loggedUser && loggedUser.role !== 'admin' && Array.isArray(loggedUser.assigned_class_ids) && loggedUser.assigned_class_ids.length > 0) {
+      const userClassSet = new Set(loggedUser.assigned_class_ids.map(Number));
+      const userFiltered = list.filter((c) => userClassSet.has(Number(c.class_number || c.id)));
+      if (userFiltered.length > 0) list = userFiltered;
+    }
+    return list;
+  }, [classesList, loggedUser]);
+
+  // Ensure selected classId stays valid within availableClassesList
+  useEffect(() => {
+    if (availableClassesList.length > 0) {
+      const exists = availableClassesList.some((c) => Number(c.class_number || c.id) === Number(classId));
+      if (!exists) {
+        const firstCid = Number(availableClassesList[0].class_number || availableClassesList[0].id);
+        setClassId(firstCid);
+      }
+    }
+  }, [availableClassesList, classId]);
 
   // TanStack Query for Student Roster using appliedFilters
   const {
@@ -137,6 +212,89 @@ export default function StudentsManager() {
     enabled: hasSearched && Boolean(appliedFilters.schoolId)
   });
 
+  // TanStack Query for School-Wise Student List across all classes/sections
+  const {
+    data: schoolListData,
+    isLoading: schoolListLoading,
+    refetch: refetchSchoolList
+  } = useQuery({
+    queryKey: ['students-school-list', { listSchoolId, listClassId, listSectionId, listPaymentStatus, listSearch }],
+    queryFn: async () => {
+      const params = {};
+      if (listSchoolId && listSchoolId !== 'ALL') params.school_id = listSchoolId;
+      if (listClassId) params.class_id = listClassId;
+      if (listSectionId) params.section_id = listSectionId;
+      if (listPaymentStatus) params.payment_status = listPaymentStatus;
+      if (listSearch.trim()) params.search = listSearch.trim();
+      const res = await studentsAPI.getSchoolList(params);
+      return res.data || { summary: {}, students: [] };
+    },
+    enabled: activeTab === 'school-list'
+  });
+
+  // Query active School + Class Book Bundles for quick student assignment
+  const { data: bundlesListData } = useQuery({
+    queryKey: ['book-bundles', 'student-picker'],
+    queryFn: async () => {
+      const res = await bundlesAPI.getAll({});
+      return res.data?.bundles || [];
+    }
+  });
+  const allActiveBundles = bundlesListData || [];
+
+  const getBundlesForStudent = (sid, cid) =>
+    allActiveBundles.filter(
+      (b) => Number(b.school_id) === Number(sid) && Number(b.class_id) === Number(cid) && b.status === 'ACTIVE'
+    );
+
+  // Apply Bundle directly onto an enrolled student
+  const applyBundleMutation = useMutation({
+    mutationFn: async ({ bundleId, studentId }) => bundlesAPI.applyToStudent(bundleId, { student_id: studentId }),
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      setSuccessMsg(res?.message || 'Book bundle applied to student');
+      queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
+      queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err.message || 'Failed to apply bundle to student');
+    }
+  });
+
+  // Delete Student Mutation (restores purchased book stock automatically on backend)
+  const deleteStudentMutation = useMutation({
+    mutationFn: async (id) => studentsAPI.delete(id),
+    onSuccess: (res) => {
+      setSuccessMsg(res?.message || 'Student deleted successfully and book stock restored');
+      queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err.message || 'Failed to delete student');
+    }
+  });
+
+  const handleDeleteStudent = (student) => {
+    if (!window.confirm(`Are you sure you want to delete "${student.student_name}" (${student.student_id})? Any purchased books will be restored to stock.`)) {
+      return;
+    }
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    deleteStudentMutation.mutate(student.id);
+  };
+
   // Handle explicit Search / Filter button click in the top filter bar
   const handleApplyFilter = (e) => {
     if (e) e.preventDefault();
@@ -158,6 +316,14 @@ export default function StudentsManager() {
       setSuccessMsg(res?.message || 'Checklist updated successfully');
       setSelectedStudent(null);
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
     },
     onError: (err) => {
       setErrorMsg(err.message || 'Failed to update checklist');
@@ -235,6 +401,11 @@ export default function StudentsManager() {
     saveTimeoutsRef.current[student.id] = setTimeout(async () => {
       try {
         await studentsAPI.updateChecklist(student.id, { checked_items: updatedItems });
+        queryClient.invalidateQueries({ queryKey: ['items'] });
+        queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+        queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+        queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+        queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
         setSavingStatus((prev) => ({ ...prev, [student.id]: 'saved' }));
         setTimeout(() => {
           setSavingStatus((prev) => {
@@ -322,6 +493,11 @@ export default function StudentsManager() {
     saveTimeoutsRef.current[student.id] = setTimeout(async () => {
       try {
         await studentsAPI.updateChecklist(student.id, { checked_items: updatedItems });
+        queryClient.invalidateQueries({ queryKey: ['items'] });
+        queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+        queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+        queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+        queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
         setSavingStatus((prev) => ({ ...prev, [student.id]: 'saved' }));
         setTimeout(() => {
           setSavingStatus((prev) => {
@@ -356,12 +532,44 @@ export default function StudentsManager() {
         student_name: '',
         father_name: '',
         email: '',
-        auto_check_all: false
+        auto_check_all: false,
+        bundle_id: ''
       });
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
     },
     onError: (err) => {
       setErrorMsg(err.message || 'Failed to register student');
+    }
+  });
+
+  // TanStack Mutation for Updating Student Profile
+  const updateStudentMutation = useMutation({
+    mutationFn: async ({ id, payload }) => {
+      return await studentsAPI.update(id, payload);
+    },
+    onSuccess: (res) => {
+      setSuccessMsg(res?.message || 'Student updated successfully');
+      setEditingStudent(null);
+      queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['school-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
+    },
+    onError: (err) => {
+      setErrorMsg(err.message || 'Failed to update student');
     }
   });
 
@@ -385,15 +593,20 @@ export default function StudentsManager() {
       setHasSearched(true);
       setUploadFile(null);
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['items'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
       setTimeout(() => {
         setIsUploadOpen(false);
         setUploadStatus(null);
       }, 2000);
     },
     onError: (err) => {
-      const msg = err.message || 'Failed to upload students roster';
-      setErrorMsg(msg);
-      setUploadStatus({ type: 'error', message: msg });
+      const baseMsg = err?.message || 'Failed to upload students roster';
+      const detail = err?.error && err.error !== baseMsg ? `${baseMsg} (${err.error})` : baseMsg;
+      setErrorMsg(detail);
+      setUploadStatus({ type: 'error', message: detail, data: err?.data || null });
     }
   });
 
@@ -502,6 +715,7 @@ export default function StudentsManager() {
       });
       setSuccessMsg(`Financials & remarks saved for ${student.student_name}!`);
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
     } catch (err) {
       setErrorMsg(err.message || 'Failed to save financial updates');
     } finally {
@@ -534,6 +748,59 @@ export default function StudentsManager() {
     setConcession(student.concession || 0);
     setConcessionReason(student.concession_reason || '');
     setPaidAmount(student.paid_amount || 0);
+  };
+
+  // Open Bill Modal merging any unsaved inline row financial edits
+  const openBillForRow = (student) => {
+    const edit = rowEdits[student.id];
+    if (!edit) {
+      setBillStudent(student);
+      return;
+    }
+    setBillStudent({
+      ...student,
+      concession: edit.concession ?? student.concession,
+      paid_amount: edit.paid_amount ?? student.paid_amount,
+      concession_reason: edit.concession_reason ?? student.concession_reason,
+      remarks: edit.remarks ?? student.remarks
+    });
+  };
+
+  // Open Edit Student Modal with prefilled student profile fields
+  const openEditStudentModal = (student) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditingStudent(student);
+    setEditStudentForm({
+      student_id: student.student_id || '',
+      student_name: student.student_name || '',
+      father_name: student.father_name || '',
+      email: student.email || '',
+      school_id: student.school_id ? String(student.school_id) : (schools[0]?.id ? String(schools[0].id) : ''),
+      class_id: Number(student.class_id) || 1,
+      section_id: Number(student.section_id) || 1,
+      remarks: student.remarks || ''
+    });
+  };
+
+  const handleSaveEditStudent = (e) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    updateStudentMutation.mutate({
+      id: editingStudent.id,
+      payload: {
+        student_id: editStudentForm.student_id,
+        student_name: editStudentForm.student_name,
+        father_name: editStudentForm.father_name,
+        email: editStudentForm.email,
+        school_id: parseInt(editStudentForm.school_id) || editingStudent.school_id,
+        class_id: parseInt(editStudentForm.class_id) || editingStudent.class_id,
+        section_id: parseInt(editStudentForm.section_id) || 1,
+        remarks: editStudentForm.remarks
+      }
+    });
   };
 
   // Modal toggle item
@@ -603,7 +870,8 @@ export default function StudentsManager() {
       student_name: registerForm.student_name,
       father_name: registerForm.father_name,
       email: registerForm.email,
-      auto_check_all: registerForm.auto_check_all
+      auto_check_all: registerForm.bundle_id ? false : registerForm.auto_check_all,
+      bundle_id: registerForm.bundle_id ? parseInt(registerForm.bundle_id) : null
     });
   };
 
@@ -623,11 +891,11 @@ export default function StudentsManager() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => refetchRoster()}
+            onClick={() => (activeTab === 'school-list' ? refetchSchoolList() : refetchRoster())}
             className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition"
-            title="Refresh Roster Cache"
+            title="Refresh Student Data"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${(loading || schoolListLoading) ? 'animate-spin' : ''}`} />
           </button>
 
           {/* Download Student Roster Excel Template */}
@@ -660,13 +928,49 @@ export default function StudentsManager() {
           </div>
 
           <button
-            onClick={() => setIsRegisterOpen(true)}
+            onClick={() => {
+              const matchingBundles = getBundlesForStudent(schoolId, classId);
+              const preferred = matchingBundles.find((b) => (parseInt(b.remaining_qty) || 0) > 0) || matchingBundles[0];
+              setRegisterForm((prev) => ({
+                ...prev,
+                bundle_id: preferred ? String(preferred.id) : ''
+              }));
+              setIsRegisterOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-sm transition active:scale-95"
           >
             <Plus className="w-4 h-4" />
             <span>Register Student</span>
           </button>
         </div>
+      </div>
+
+      {/* View Switcher Tabs: Class Checklist vs School-Wise Student List */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setActiveTab('checklist')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition ${
+            activeTab === 'checklist'
+              ? 'border-blue-600 text-blue-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Class Checklist &amp; Fee Entry</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('school-list')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition ${
+            activeTab === 'school-list'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <List className="w-4 h-4" />
+          <span>School-Wise Student List</span>
+        </button>
       </div>
 
       {/* Notifications */}
@@ -680,10 +984,10 @@ export default function StudentsManager() {
         </div>
       )}
       {errorMsg && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-2 shadow-xs">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-            <span className="font-semibold">{errorMsg}</span>
+        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start justify-between gap-2 shadow-xs">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+            <span className="font-semibold whitespace-pre-line">{errorMsg}</span>
           </div>
           <button type="button" onClick={() => setErrorMsg(null)} className="text-red-700 hover:text-red-900 font-bold text-sm leading-none">&times;</button>
         </div>
@@ -715,7 +1019,242 @@ export default function StudentsManager() {
         </div>
       )}
 
-      {/* Filter Bar with School, Class, Section, Payment Status & Curriculum Auto-Detection */}
+      {/* School-Wise Student List View vs Class Checklist View */}
+      {activeTab === 'school-list' ? (() => {
+        const listSummary = schoolListData?.summary || {
+          total_students: 0,
+          total_books_received: 0,
+          total_net_payable: 0,
+          total_paid: 0,
+          total_due: 0
+        };
+        const schoolStudents = schoolListData?.students || [];
+
+        return (
+          <div className="space-y-5">
+            {/* Filters */}
+            <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full md:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={listSearch}
+                  onChange={(e) => setListSearch(e.target.value)}
+                  placeholder="Search student, ID, father, school..."
+                  className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={listSchoolId}
+                  onChange={(e) => setListSchoolId(e.target.value)}
+                  className="px-3 py-2 border border-indigo-200 rounded-lg text-xs bg-indigo-50/40 text-indigo-900 font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {!(loggedUser && loggedUser.role !== 'admin' && loggedUser.assigned_school_id) && (
+                    <option value="ALL">All Schools</option>
+                  )}
+                  {schools.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.code})</option>
+                  ))}
+                </select>
+
+                <select
+                  value={listClassId}
+                  onChange={(e) => setListClassId(e.target.value)}
+                  className="px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">All Classes</option>
+                  {availableClassesList.map((c) => (
+                    <option key={c.id} value={c.class_number || c.id}>{c.name}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={listSectionId}
+                  onChange={(e) => setListSectionId(e.target.value)}
+                  className="px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 font-semibold outline-none"
+                >
+                  <option value="">All Sections</option>
+                  <option value={1}>Sec A</option>
+                  <option value={2}>Sec B</option>
+                  <option value={3}>Sec C</option>
+                  <option value={4}>Sec D</option>
+                </select>
+
+                <select
+                  value={listPaymentStatus}
+                  onChange={(e) => setListPaymentStatus(e.target.value)}
+                  className="px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-700 font-medium outline-none"
+                >
+                  <option value="">All Payment Statuses</option>
+                  <option value="PAID">PAID</option>
+                  <option value="PARTIAL">PARTIAL</option>
+                  <option value="UNPAID">UNPAID</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Summary KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-sm">
+                <div className="text-[11px] font-bold uppercase text-slate-500">Total Students</div>
+                <div className="text-2xl font-extrabold text-slate-900 mt-1">{listSummary.total_students}</div>
+              </div>
+              <div className="p-4 rounded-xl bg-white border border-indigo-200/80 shadow-sm">
+                <div className="text-[11px] font-bold uppercase text-indigo-700">Books Received (Total)</div>
+                <div className="text-2xl font-extrabold text-indigo-700 mt-1">{listSummary.total_books_received}</div>
+              </div>
+              <div className="p-4 rounded-xl bg-white border border-emerald-200/80 shadow-sm">
+                <div className="text-[11px] font-bold uppercase text-emerald-700">Total Paid</div>
+                <div className="text-2xl font-extrabold text-emerald-700 mt-1">₹{(listSummary.total_paid || 0).toLocaleString()}</div>
+              </div>
+              <div className="p-4 rounded-xl bg-white border border-red-200/80 shadow-sm">
+                <div className="text-[11px] font-bold uppercase text-red-700">Total Due</div>
+                <div className="text-2xl font-extrabold text-red-600 mt-1">₹{(listSummary.total_due || 0).toLocaleString()}</div>
+              </div>
+            </div>
+
+            {/* School-Wise Students Table */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <School className="w-4 h-4 text-indigo-600" />
+                  <span>School-Wise Students &amp; Received Books Directory</span>
+                </h3>
+                <span className="text-xs text-slate-400">{schoolStudents.length} students</span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Student ID &amp; Name</th>
+                      <th className="py-3 px-4">School</th>
+                      <th className="py-3 px-3">Class &amp; Sec</th>
+                      <th className="py-3 px-4">Books Received</th>
+                      <th className="py-3 px-3 text-right">Net / Paid / Due</th>
+                      <th className="py-3 px-3 text-center">Status</th>
+                      <th className="py-3 px-4 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {schoolStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan="7" className="py-10 text-center text-slate-400">
+                          {schoolListLoading ? 'Loading school-wise students...' : 'No students found matching selected filters.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      schoolStudents.map((st) => (
+                        <tr key={st.id} className="hover:bg-slate-50/80 transition">
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">{st.student_name}</div>
+                            <div className="text-[11px] text-slate-500">
+                              <span className="font-mono font-bold text-blue-600">{st.student_id}</span>
+                              {st.father_name ? ` • S/o ${st.father_name}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-800">{st.school_name}</td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                              {st.class_grade} &bull; Sec {st.section}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2">
+                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                                st.purchased_qty_total > 0
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}>
+                                {st.purchased_items_count} / {st.total_items_count} ({st.purchased_qty_total} qty)
+                              </span>
+                            </div>
+                            {st.purchased_books && st.purchased_books.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1 max-w-xs">
+                                {st.purchased_books.slice(0, 3).map((bk, idx) => (
+                                  <span key={idx} className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-medium truncate max-w-[130px]" title={bk.name}>
+                                    {bk.name}{bk.qty > 1 ? ` x${bk.qty}` : ''}
+                                  </span>
+                                ))}
+                                {st.purchased_books.length > 3 && (
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    +{st.purchased_books.length - 3} more
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap font-mono">
+                            <div className="text-slate-900 font-bold">Net: ₹{st.net_payable}</div>
+                            <div className="text-[10px] text-emerald-700 font-semibold">Paid: ₹{st.paid_amount}</div>
+                            {st.due_amount > 0 && (
+                              <div className="text-[10px] text-red-600 font-bold">Due: ₹{st.due_amount}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                              st.payment_status === 'PAID'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : st.payment_status === 'PARTIAL'
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                : 'bg-red-50 text-red-700 border border-red-200'
+                            }`}>
+                              {st.payment_status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditStudentModal(st)}
+                                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:bg-blue-50 transition"
+                                title="Edit Student Profile (Name, ID, Father, Class, Section)"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBillStudent(st)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-semibold text-[11px]"
+                                title="View or Print Student Bill"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                                <span>Bill</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openDetailsModal(st)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-[11px]"
+                                title="View or Edit Student Books & Payment"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Books / Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteStudent(st)}
+                                disabled={deleteStudentMutation.isPending}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition disabled:opacity-50"
+                                title="Delete Student"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })() : (
+        <>
+          {/* Filter Bar with School, Class, Section, Payment Status & Curriculum Auto-Detection */}
       <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
         {/* Row 1: Dropdown Filters & Search Button */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-12 gap-3 items-end">
@@ -747,10 +1286,10 @@ export default function StudentsManager() {
               onChange={(e) => setClassId(parseInt(e.target.value))}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 font-semibold outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {classesList.length === 0 ? (
+              {availableClassesList.length === 0 ? (
                 <option value={1}>Class 1</option>
               ) : (
-                classesList.map((c) => (
+                availableClassesList.map((c) => (
                   <option key={c.id} value={c.class_number || c.id}>{c.name}</option>
                 ))
               )}
@@ -1079,6 +1618,26 @@ export default function StudentsManager() {
                                 )}
                               </div>
                               <div className="flex items-center gap-2">
+                                {(() => {
+                                  const rowBundles = getBundlesForStudent(student.school_id, student.class_id);
+                                  if (rowBundles.length === 0) return null;
+                                  const primaryBundle = rowBundles.find((b) => (parseInt(b.remaining_qty) || 0) > 0) || rowBundles[0];
+                                  return (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={applyBundleMutation.isPending}
+                                        onClick={() => applyBundleMutation.mutate({ bundleId: primaryBundle.id, studentId: student.id })}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 font-bold text-[10px] transition disabled:opacity-50"
+                                        title={`Apply ${primaryBundle.bundle_name} (₹${primaryBundle.bundle_price})`}
+                                      >
+                                        <Package className="w-3 h-3" />
+                                        <span>Apply Bundle</span>
+                                      </button>
+                                      <span className="text-slate-300">•</span>
+                                    </>
+                                  );
+                                })()}
                                 <button
                                   type="button"
                                   onClick={() => handleInlineToggleAll(student, true)}
@@ -1254,16 +1813,44 @@ export default function StudentsManager() {
                       {/* 4. Details & Remarks Card: Exact h-[165px], vertical stack, no overflow */}
                       <td className="py-2 px-1.5 align-top w-[240px]">
                         <div className={`w-full h-[165px] p-2.5 rounded-xl flex flex-col justify-between transition-all ${cardHighlightClass}`}>
-                          {/* 1. Details Button: Top, full width matching text boxes */}
-                          <button
-                            type="button"
-                            onClick={() => openDetailsModal(student)}
-                            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition shrink-0"
-                            title="View Complete Student Details & Breakdown Modal"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-white" />
-                            <span>Details</span>
-                          </button>
+                          {/* 1. Details, Bill, Edit & Delete Buttons: Top, clean horizontal row */}
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openDetailsModal(student)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs shadow-xs transition"
+                              title="View Complete Student Details & Breakdown Modal"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-white" />
+                              <span>Details</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openBillForRow(student)}
+                              className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold text-xs transition"
+                              title="Generate & Print Student Bill"
+                            >
+                              <Receipt className="w-3.5 h-3.5" />
+                              <span>Bill</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditStudentModal(student)}
+                              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:bg-blue-50 transition"
+                              title="Edit Student Profile"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStudent(student)}
+                              disabled={deleteStudentMutation.isPending}
+                              className="p-1.5 rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 transition disabled:opacity-50"
+                              title="Delete Student"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
                           {/* Text boxes group: clean vertical stack */}
                           <div className="space-y-1.5 flex-1 pt-1.5 flex flex-col justify-between">
@@ -1329,6 +1916,8 @@ export default function StudentsManager() {
       </div>
         </>
       )}
+        </>
+      )}
 
       {/* Interactive Item Checklist & Financial Details Modal */}
       {selectedStudent && (
@@ -1343,7 +1932,7 @@ export default function StudentsManager() {
                   <span className="text-blue-600">{selectedStudent.student_name}</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  ID: {selectedStudent.student_id} &bull; Class {appliedFilters.classId} (Sec {appliedFilters.sectionId === 1 ? 'A' : 'B'}) &bull; Father: {selectedStudent.father_name || '-'}
+                  ID: {selectedStudent.student_id} &bull; {selectedStudent.class_grade || `Class ${selectedStudent.class_id || appliedFilters.classId}`} (Sec {selectedStudent.section || 'A'}) &bull; Father: {selectedStudent.father_name || '-'}
                 </p>
               </div>
               <button
@@ -1467,6 +2056,20 @@ export default function StudentsManager() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => setBillStudent({
+                      ...selectedStudent,
+                      items_checklist: checklistItems,
+                      concession: parsedConcession,
+                      concession_reason: concessionReason,
+                      paid_amount: parsedPaid
+                    })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-xs transition"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>View / Print Bill</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setSelectedStudent(null)}
                     className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-200 text-slate-700 hover:bg-slate-300 transition"
                   >
@@ -1543,15 +2146,39 @@ export default function StudentsManager() {
                 />
               </div>
 
+              {(() => {
+                const modalBundles = getBundlesForStudent(schoolId, classId);
+                return modalBundles.length > 0 ? (
+                  <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 space-y-1.5">
+                    <label className="block text-xs font-bold text-purple-900">
+                      Select Book Bundle (Auto-selects Kit Items)
+                    </label>
+                    <select
+                      value={registerForm.bundle_id}
+                      onChange={(e) => setRegisterForm({ ...registerForm, bundle_id: e.target.value })}
+                      className="w-full px-3 py-2 border border-purple-300 rounded-lg text-xs bg-white font-semibold text-purple-950 outline-none"
+                    >
+                      <option value="">-- None (Manual Checklist Selection) --</option>
+                      {modalBundles.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.bundle_name} — ₹{parseFloat(b.bundle_price || 0).toFixed(0)} ({b.remaining_qty} bundles left)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null;
+              })()}
+
               <div className="flex items-center gap-2 pt-1">
                 <input
                   type="checkbox"
                   id="auto_check"
-                  checked={registerForm.auto_check_all}
+                  disabled={Boolean(registerForm.bundle_id)}
+                  checked={Boolean(registerForm.bundle_id) ? false : registerForm.auto_check_all}
                   onChange={(e) => setRegisterForm({ ...registerForm, auto_check_all: e.target.checked })}
-                  className="w-4 h-4 text-blue-600 rounded"
+                  className="w-4 h-4 text-blue-600 rounded disabled:opacity-40"
                 />
-                <label htmlFor="auto_check" className="text-xs text-slate-700 font-medium">
+                <label htmlFor="auto_check" className={`text-xs font-medium ${registerForm.bundle_id ? 'text-slate-400' : 'text-slate-700'}`}>
                   Auto-tick all NCERT books as purchased
                 </label>
               </div>
@@ -1601,7 +2228,7 @@ export default function StudentsManager() {
             </div>
 
             <p className="text-xs text-slate-500">
-              Bulk enroll students for a school. Books checklist for each class will be attached automatically!
+              Bulk enroll students for a school. <strong>Class</strong> must match Master Classes (0 rows saved if any row fails validation).
             </p>
 
             {/* School Warning if No School in List */}
@@ -1624,19 +2251,58 @@ export default function StudentsManager() {
               </div>
             )}
 
-            {/* Real-time Inline Upload Status Message */}
+            {/* Real-time Inline Upload Status & Detailed Validation Errors */}
             {uploadStatus && (
-              <div className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 font-semibold ${
+              <div className={`p-3 rounded-xl border text-xs space-y-2.5 ${
                 uploadStatus.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-red-50 border-red-200 text-red-800'
               }`}>
-                {uploadStatus.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                <div className="flex items-start gap-2 font-semibold">
+                  {uploadStatus.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <span className="whitespace-pre-line">{uploadStatus.message}</span>
+                </div>
+
+                {uploadStatus.type === 'error' && Array.isArray(uploadStatus.data?.errors) && uploadStatus.data.errors.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="max-h-48 overflow-y-auto rounded-lg border border-red-200 bg-white">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-red-100/70 text-red-900 font-bold sticky top-0">
+                          <tr>
+                            <th className="py-1.5 px-2">Row</th>
+                            <th className="py-1.5 px-2">Student ID / Name</th>
+                            <th className="py-1.5 px-2">Column</th>
+                            <th className="py-1.5 px-2">Value</th>
+                            <th className="py-1.5 px-2">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-red-100">
+                          {uploadStatus.data.errors.map((errItem, idx) => (
+                            <tr key={`${errItem.row_number}-${errItem.field}-${idx}`}>
+                              <td className="py-1 px-2 font-mono font-bold text-slate-700">#{errItem.row_number}</td>
+                              <td className="py-1 px-2">
+                                <div className="font-mono font-semibold text-slate-900">{errItem.student_id}</div>
+                                <div className="text-[10px] text-slate-500">{errItem.student_name}</div>
+                              </td>
+                              <td className="py-1 px-2 font-bold text-red-700">{errItem.field}</td>
+                              <td className="py-1 px-2 font-mono text-slate-800">{errItem.value}</td>
+                              <td className="py-1 px-2 text-red-800">{errItem.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {Array.isArray(uploadStatus.data.allowed_classes) && (
+                      <div className="p-2 rounded-lg bg-white border border-slate-200 text-[10px] text-slate-600">
+                        <strong>Allowed Master Classes:</strong> {uploadStatus.data.allowed_classes.join(', ')}
+                      </div>
+                    )}
+                  </div>
                 )}
-                <span>{uploadStatus.message}</span>
               </div>
             )}
 
@@ -1666,7 +2332,7 @@ export default function StudentsManager() {
               }`}>
                 <input
                   type="file"
-                  accept=".xlsx, .xls"
+                  accept=".xlsx, .xls, .csv"
                   required
                   disabled={schools.length === 0 || uploadRosterMutation.isPending}
                   onChange={(e) => {
@@ -1676,7 +2342,7 @@ export default function StudentsManager() {
                   className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 disabled:opacity-50"
                 />
                 <p className="text-[11px] text-slate-400 mt-2">
-                  Columns: [Student ID, Student Name, Father Name, Class, Section, Email]
+                  Columns: [Student ID, Student Name, Father Name, Class, Section, Email] &bull; <strong>Max 500 rows per upload</strong>
                 </p>
               </div>
 
@@ -1705,6 +2371,163 @@ export default function StudentsManager() {
           </div>
         </div>
       )}
+
+      {/* Edit Student Profile Modal */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-6 max-w-lg w-full space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-blue-600" />
+                <span>Edit Student Details</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditStudent} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Student ID *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editStudentForm.student_id}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, student_id: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs outline-none uppercase font-mono focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Student Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editStudentForm.student_name}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, student_name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Father Name</label>
+                  <input
+                    type="text"
+                    value={editStudentForm.father_name}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, father_name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={editStudentForm.email}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, email: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">School *</label>
+                <select
+                  required
+                  value={editStudentForm.school_id}
+                  onChange={(e) => setEditStudentForm({ ...editStudentForm, school_id: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white font-semibold outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {schools.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Class *</label>
+                  <select
+                    required
+                    value={editStudentForm.class_id}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, class_id: parseInt(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white font-semibold outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {availableClassesList.length === 0 ? (
+                      <option value={editStudentForm.class_id}>Class {editStudentForm.class_id}</option>
+                    ) : (
+                      availableClassesList.map((c) => (
+                        <option key={c.id} value={c.class_number || c.id}>{c.name}</option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Section *</label>
+                  <select
+                    required
+                    value={editStudentForm.section_id}
+                    onChange={(e) => setEditStudentForm({ ...editStudentForm, section_id: parseInt(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white font-semibold outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value={1}>Section A</option>
+                    <option value={2}>Section B</option>
+                    <option value={3}>Section C</option>
+                    <option value={4}>Section D</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Remarks</label>
+                <input
+                  type="text"
+                  value={editStudentForm.remarks}
+                  onChange={(e) => setEditStudentForm({ ...editStudentForm, remarks: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {(Number(editStudentForm.school_id) !== Number(editingStudent.school_id) ||
+                Number(editStudentForm.class_id) !== Number(editingStudent.class_id)) && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-semibold">
+                  Note: Changing School or Class will reset the student&apos;s book checklist for the new class and return previously issued items to stock.
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingStudent(null)}
+                  className="px-3.5 py-2 rounded-lg text-xs text-slate-600 hover:bg-slate-100 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateStudentMutation.isPending}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-50"
+                >
+                  {updateStudentMutation.isPending ? 'Updating...' : 'Update Student'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Student Bill / Fee Invoice Modal */}
+      <StudentBillModal
+        student={billStudent}
+        onClose={() => setBillStudent(null)}
+      />
     </div>
   );
 }

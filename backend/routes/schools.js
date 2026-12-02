@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { Op } = require('sequelize');
-const { School, Student } = require('../models');
+const { School, Student, Item, User, BookBundle, BookBundleLog } = require('../models');
 const { sendSuccess, sendError } = require('../utils/response');
 
 // Fetch all registered schools with real enrolled student counts and dispatch metrics
@@ -101,14 +101,27 @@ router.put('/:id', async (req, res) => {
       }
     }
 
+    const oldName = school.name;
+    const nextName = name ? name.trim() : school.name;
+
     await school.update({
       code: code ? code.trim().toUpperCase() : school.code,
-      name: name ? name.trim() : school.name,
+      name: nextName,
       address: address !== undefined ? address : school.address,
       board_type: board_type ? board_type.trim().toUpperCase() : school.board_type,
       curriculum: curriculum ? curriculum.trim() : school.curriculum,
       status: status ? status.trim().toUpperCase() : school.status
     });
+
+    if (nextName !== oldName) {
+      await Promise.all([
+        Item.update({ school_name: nextName }, { where: { school_id: school.id } }),
+        Student.update({ school_name: nextName }, { where: { school_id: school.id } }),
+        User.update({ assigned_school_name: nextName }, { where: { assigned_school_id: school.id } }),
+        BookBundle.update({ school_name: nextName }, { where: { school_id: school.id } }),
+        BookBundleLog.update({ school_name: nextName }, { where: { school_id: school.id } })
+      ]);
+    }
 
     return sendSuccess(res, school, `School "${school.name}" updated successfully`, 200);
   } catch (error) {
@@ -116,7 +129,7 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// Delete school profile by ID
+// Delete school profile by ID (blocked if students, assigned staff, or school stock exist)
 router.delete('/:id', async (req, res) => {
   try {
     const school = await School.findByPk(req.params.id);
@@ -124,7 +137,47 @@ router.delete('/:id', async (req, res) => {
       return sendError(res, 'School not found', 404);
     }
 
+    const [studentsCount, assignedUsers, legacyItemsCount, bundlesCount] = await Promise.all([
+      Student.count({ where: { school_id: school.id } }),
+      User.findAll({ where: { assigned_school_id: school.id }, attributes: ['id', 'name', 'email'] }),
+      Item.count({ where: { school_id: school.id } }),
+      BookBundle.count({ where: { school_id: school.id } })
+    ]);
+
+    const blockers = [];
+    if (studentsCount > 0) {
+      blockers.push(`${studentsCount} enrolled student(s) (delete from Manage Students)`);
+    }
+    if (assignedUsers.length > 0) {
+      const staffNames = assignedUsers.map((u) => u.name).slice(0, 3).join(', ');
+      const extra = assignedUsers.length > 3 ? ` +${assignedUsers.length - 3} more` : '';
+      blockers.push(`${assignedUsers.length} assigned staff user(s) [${staffNames}${extra}] (unassign or delete in Manage Staff & Users)`);
+    }
+    if (bundlesCount > 0) {
+      blockers.push(`${bundlesCount} book bundle(s) (delete in Manage School > Bundles)`);
+    }
+    if (legacyItemsCount > 0) {
+      blockers.push(`${legacyItemsCount} inventory item(s) directly linked to this school`);
+    }
+
+    if (blockers.length > 0) {
+      return sendError(
+        res,
+        `DELETION BLOCKED: School "${school.name}" (${school.code}) cannot be deleted until linked records are removed: ${blockers.join(' • ')}`,
+        409,
+        'School has linked students, assigned staff, or bundle records',
+        null,
+        {
+          blocked: true,
+          students_count: studentsCount,
+          assigned_staff_count: assignedUsers.length,
+          legacy_items_count: legacyItemsCount
+        }
+      );
+    }
+
     const schoolName = school.name;
+    await BookBundleLog.destroy({ where: { school_id: school.id } });
     await school.destroy();
 
     return sendSuccess(res, null, `School "${schoolName}" deleted successfully`, 200);

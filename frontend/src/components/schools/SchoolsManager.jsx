@@ -11,16 +11,30 @@ import {
   RefreshCw,
   FileSpreadsheet,
   Upload,
-  Download
+  Download,
+  Package,
+  History,
+  ArrowLeft,
+  Search,
+  Users
 } from 'lucide-react';
-import { schoolsAPI, mastersAPI, studentsAPI } from '../../services/api';
+import { schoolsAPI, mastersAPI, studentsAPI, reportsAPI, bundlesAPI } from '../../services/api';
+import BundlesManager from '../bundles/BundlesManager';
+import SchoolWiseBooksReport from '../reports/SchoolWiseBooksReport';
 
-// Manage affiliated school profiles and book dispatch reports
-export default function SchoolsManager() {
+// Manage School workspace: Schools overview, School Bundles, School-Wise Report & Bundle Logs
+export default function SchoolsManager({ initialTab = 'schools', onNavigate }) {
   const queryClient = useQueryClient();
 
+  const [activeTab, setActiveTab] = useState(initialTab || 'schools');
+  const [focusedSchoolId, setFocusedSchoolId] = useState('ALL');
+  const [schoolSearch, setSchoolSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab || 'schools');
+  }, [initialTab]);
 
   // Excel Roster Upload State
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -88,6 +102,66 @@ export default function SchoolsManager() {
     }
   });
 
+  // TanStack Query for School-Wise Book Metrics
+  const { data: schoolBooksReport } = useQuery({
+    queryKey: ['school-books-report', 'ALL', ''],
+    queryFn: async () => {
+      const res = await reportsAPI.getSchoolBooks();
+      return res.data || { schools: [] };
+    }
+  });
+
+  const bookStatsBySchool = (schoolBooksReport?.schools || []).reduce((acc, row) => {
+    if (!row.is_global_bucket && row.school_id) {
+      acc[row.school_id] = row;
+    }
+    return acc;
+  }, {});
+
+  // TanStack Query for School-Wise Bundle Counts
+  const { data: bundlesSummaryData } = useQuery({
+    queryKey: ['book-bundles', 'manage-school-cards'],
+    queryFn: async () => {
+      const res = await bundlesAPI.getAll();
+      return res.data || { bundles: [] };
+    }
+  });
+
+  const bundleCountBySchool = (bundlesSummaryData?.bundles || []).reduce((acc, b) => {
+    const sid = b.school_id;
+    if (sid) {
+      acc[sid] = (acc[sid] || 0) + 1;
+    }
+    return acc;
+  }, {});
+
+  const handleOpenSchoolBundles = (schoolId = 'ALL') => {
+    setFocusedSchoolId(schoolId ? String(schoolId) : 'ALL');
+    setActiveTab('bundles');
+  };
+
+  const handleOpenSchoolReport = (schoolId = 'ALL') => {
+    setFocusedSchoolId(schoolId ? String(schoolId) : 'ALL');
+    setActiveTab('report');
+  };
+
+  const handleOpenBundleLogs = (schoolId = 'ALL') => {
+    setFocusedSchoolId(schoolId ? String(schoolId) : 'ALL');
+    setActiveTab('logs');
+  };
+
+  const focusedSchoolObj = schools.find((s) => String(s.id) === String(focusedSchoolId)) || null;
+  const filteredSchools = schools.filter((s) => {
+    if (!schoolSearch.trim()) return true;
+    const q = schoolSearch.trim().toLowerCase();
+    return (
+      (s.name || '').toLowerCase().includes(q) ||
+      (s.code || '').toLowerCase().includes(q) ||
+      (s.address || '').toLowerCase().includes(q) ||
+      (s.board_type || '').toLowerCase().includes(q)
+    );
+  });
+
   // Set default uploadSchoolId when schools are loaded
   useEffect(() => {
     if (schools.length > 0 && (!uploadSchoolId || !schools.some((s) => s.id === Number(uploadSchoolId)))) {
@@ -105,6 +179,7 @@ export default function SchoolsManager() {
       setIsAddOpen(false);
       setEditingSchool(null);
       queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
     },
     onError: (err) => {
       setErrorMsg(err.message || 'Failed to register school');
@@ -121,6 +196,7 @@ export default function SchoolsManager() {
       setIsAddOpen(false);
       setEditingSchool(null);
       queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
     },
     onError: (err) => {
       setErrorMsg(err.message || 'Failed to update school');
@@ -132,12 +208,22 @@ export default function SchoolsManager() {
     mutationFn: async (id) => {
       return await schoolsAPI.delete(id);
     },
-    onSuccess: () => {
-      setSuccessMsg('School deleted successfully');
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      setSuccessMsg(res?.message || 'School deleted successfully');
       queryClient.invalidateQueries({ queryKey: ['schools'] });
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['staff-users'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
+      queryClient.invalidateQueries({ queryKey: ['book-bundle-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
     },
     onError: (err) => {
-      setErrorMsg(err.message || 'Failed to delete school');
+      const msg = err.message || 'Failed to delete school';
+      setSuccessMsg(null);
+      setErrorMsg(msg);
+      window.alert(msg);
     }
   });
 
@@ -156,15 +242,18 @@ export default function SchoolsManager() {
       setUploadFile(null);
       queryClient.invalidateQueries({ queryKey: ['schools'] });
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+      queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
       setTimeout(() => {
         setIsUploadOpen(false);
         setUploadStatus(null);
       }, 2000);
     },
     onError: (err) => {
-      const msg = err.message || 'Failed to upload students roster';
-      setErrorMsg(msg);
-      setUploadStatus({ type: 'error', message: msg });
+      const baseMsg = err?.message || 'Failed to upload students roster';
+      const detail = err?.error && err.error !== baseMsg ? `${baseMsg} (${err.error})` : baseMsg;
+      setErrorMsg(detail);
+      setUploadStatus({ type: 'error', message: detail, data: err?.data || null });
     }
   });
 
@@ -224,39 +313,37 @@ export default function SchoolsManager() {
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-            <School className="w-6 h-6 text-indigo-600" />
-            <span>Manage Schools & Dispatch Reports</span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            School affiliation profiles, board & curriculum mapping, and school-wise delivery tracking.
-          </p>
-        </div>
+      {/* Header: Main Schools View OR Prominent Back Bar for Sub-views */}
+      {activeTab === 'schools' ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+              <School className="w-6 h-6 text-indigo-600" />
+              <span>Manage School</span>
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Select a school card to open its Bundles, School Stock, or Reports &amp; Logs.
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => refetchSchools()}
-            className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition"
-            title="Refresh Schools"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => refetchSchools()}
+              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition"
+              title="Refresh Schools"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
 
-          {/* Download Student Roster Template */}
-          <a
-            href={studentsAPI.downloadTemplate()}
-            download
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold shadow-sm transition"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>Roster Template</span>
-          </a>
+            <a
+              href={studentsAPI.downloadTemplate()}
+              download
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold shadow-sm transition"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />
+              <span>Roster Template</span>
+            </a>
 
-          {/* Top Upload Excel Button */}
-          <div className="relative inline-flex items-center">
             <button
               onClick={() => {
                 setUploadStatus(null);
@@ -269,17 +356,67 @@ export default function SchoolsManager() {
               <Upload className="w-3.5 h-3.5 text-indigo-600" />
               <span>Upload Roster</span>
             </button>
+
+            <button
+              onClick={handleOpenAddModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm transition active:scale-95"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Register School</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('schools')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs transition active:scale-95"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Manage School</span>
+            </button>
+
+            <div>
+              <div className="flex items-center gap-2">
+                {focusedSchoolObj && (
+                  <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-mono text-[10px] font-bold">
+                    {focusedSchoolObj.code}
+                  </span>
+                )}
+                <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  {activeTab === 'bundles'
+                    ? 'Book Bundles & Kits'
+                    : activeTab === 'report'
+                      ? 'School Wise Report'
+                      : 'Bundle Logs'}
+                </h1>
+              </div>
+              <p className="text-xs text-slate-500">
+                {focusedSchoolObj
+                  ? `${focusedSchoolObj.name} • ${focusedSchoolObj.board_type} • ${focusedSchoolObj.curriculum}`
+                  : 'All Affiliated Schools'}
+              </p>
+            </div>
           </div>
 
-          <button
-            onClick={handleOpenAddModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm transition active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Register School</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={focusedSchoolId}
+              onChange={(e) => setFocusedSchoolId(e.target.value)}
+              className="px-3 py-2 rounded-lg border border-indigo-200 bg-indigo-50/50 text-indigo-900 text-xs font-bold outline-none"
+            >
+              <option value="ALL">All Schools</option>
+              {schools.map((s) => (
+                <option key={s.id} value={String(s.id)}>
+                  {s.name} ({s.code})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Notifications */}
       {successMsg && (
@@ -327,187 +464,242 @@ export default function SchoolsManager() {
         </div>
       )}
 
-      {/* Section 1: School Book Dispatch Reports */}
-      <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-indigo-600" />
-            <div>
-              <h2 className="text-base font-bold text-slate-900">School Book Dispatch & Allocation Report</h2>
-              <p className="text-xs text-slate-500">Live breakdown of books dispatched per affiliated school</p>
-            </div>
-          </div>
-        </div>
+      {activeTab === 'bundles' && (
+        <BundlesManager
+          initialSchoolFilter={focusedSchoolId}
+          initialTab="bundles"
+          embedded
+        />
+      )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {schools.map((school) => {
-            const stats = getDispatchStats(school);
-            return (
-              <div
-                key={`report-${school.id}`}
-                className="p-5 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:border-indigo-300 hover:shadow-md transition space-y-4"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
-                      {school.code}
-                    </span>
-                    <h3 className="text-base font-bold text-slate-900 mt-1">{school.name}</h3>
-                    <p className="text-xs text-slate-500">{school.address || 'Address not registered'}</p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800">
-                    {school.board_type} &bull; {school.curriculum}
-                  </span>
-                </div>
+      {activeTab === 'report' && (
+        <SchoolWiseBooksReport
+          initialSchoolFilter={focusedSchoolId}
+          embedded
+        />
+      )}
 
-                {/* Stats grid */}
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-center">
-                  <div className="p-2 rounded-lg bg-white border border-slate-100">
-                    <div className="text-[10px] uppercase font-semibold text-slate-500">Enrolled Students</div>
-                    <div className="text-base font-bold text-slate-900">{stats.enrolledStudents}</div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-100">
-                    <div className="text-[10px] uppercase font-semibold text-emerald-700">Books Delivered</div>
-                    <div className="text-base font-bold text-emerald-700">{stats.delivered}</div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-amber-50 border border-amber-100">
-                    <div className="text-[10px] uppercase font-semibold text-amber-700">Pending Kits</div>
-                    <div className="text-base font-bold text-amber-700">{stats.pending}</div>
-                  </div>
-                </div>
+      {activeTab === 'logs' && (
+        <BundlesManager
+          initialSchoolFilter={focusedSchoolId}
+          initialTab="logs"
+          embedded
+        />
+      )}
 
-                {/* Progress bar */}
+      {activeTab === 'schools' && (
+        <>
+          {/* Section 1: School Overview Cards */}
+          <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-5 h-5 text-indigo-600" />
                 <div>
-                  <div className="flex justify-between text-xs font-medium text-slate-600 mb-1">
-                    <span>Dispatch Progress</span>
-                    <span className="font-bold text-indigo-600">{stats.deliveryRate}%</span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-600 rounded-full transition-all"
-                      style={{ width: `${stats.deliveryRate}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Card Action Link to View Students */}
-                <div className="pt-3 border-t border-slate-200/80 flex items-center justify-between">
-                  <a
-                    href="/manage-students"
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition group"
-                  >
-                    <span>View Students & Book Checklist ({stats.enrolledStudents})</span>
-                    <span className="group-hover:translate-x-0.5 transition-transform">&rarr;</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUploadStatus(null);
-                      setUploadFile(null);
-                      setUploadSchoolId(school.id);
-                      setIsUploadOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
-                  >
-                    <Upload className="w-3 h-3 text-indigo-600" />
-                    <span>Upload Roster</span>
-                  </button>
+                  <h2 className="text-base font-bold text-slate-900">Schools Summary &amp; Quick Navigation</h2>
+                  <p className="text-xs text-slate-500">Students enrolled, book delivery progress, inventory, and direct links to school bundles &amp; reports</p>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      </div>
 
-      {/* Section 2: School Profiles Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900">Registered Schools Directory</h3>
-          <span className="text-xs text-slate-400">Total: {schools.length} Schools</span>
-        </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={schoolSearch}
+                  onChange={(e) => setSchoolSearch(e.target.value)}
+                  placeholder="Search school name, code, board..."
+                  className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-              <tr>
-                <th className="py-3 px-4">Numeric ID</th>
-                <th className="py-3 px-4">School Code</th>
-                <th className="py-3 px-4">School Name</th>
-                <th className="py-3 px-4">Campus Address</th>
-                <th className="py-3 px-4">Board Type</th>
-                <th className="py-3 px-4">Curriculum</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-center">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {schools.length === 0 ? (
-                <tr>
-                  <td colSpan="8" className="py-8 text-center text-slate-400">
-                    No schools registered yet. Click "Register School" to add one.
-                  </td>
-                </tr>
-              ) : (
-                schools.map((school) => (
-                  <tr key={school.id} className="hover:bg-slate-50/80 transition">
-                    <td className="py-3 px-4 font-mono font-bold text-indigo-600">#{school.id}</td>
-                    <td className="py-3 px-4 font-mono font-semibold text-slate-800">{school.code}</td>
-                    <td className="py-3 px-4 font-bold text-slate-900">{school.name}</td>
-                    <td className="py-3 px-4 text-slate-500">{school.address || '-'}</td>
-                    <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                        {school.board_type}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 uppercase">
-                        {school.curriculum}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {school.status}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex items-center justify-center gap-1">
-                        <button
-                          onClick={() => handleOpenEditModal(school)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
-                          title="Edit School Profile"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setUploadStatus(null);
-                            setUploadFile(null);
-                            setUploadSchoolId(school.id);
-                            setIsUploadOpen(true);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition"
-                          title="Upload Students Excel for this School"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(school.id, school.name)}
-                          disabled={deleteSchoolMutation.isPending}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition disabled:opacity-50"
-                          title="Delete school"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {filteredSchools.map((school) => {
+                const stats = getDispatchStats(school);
+                const bkStats = bookStatsBySchool[school.id] || {
+                  total_books: 0,
+                  remaining_books: 0,
+                  sold_books: 0,
+                  due_books: 0
+                };
+                const bundleCount = bundleCountBySchool[school.id] || 0;
+
+                return (
+                  <div
+                    key={`report-${school.id}`}
+                    className="p-5 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:border-indigo-300 hover:shadow-md transition space-y-4"
+                  >
+                    {/* Card Header with Board Badge & Edit School Button */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-600 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                            {school.code}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            school.status === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}>
+                            {school.status || 'ACTIVE'}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-extrabold text-slate-900 mt-1.5 truncate">{school.name}</h3>
+                        <p className="text-xs text-slate-500 truncate">{school.address || 'Address not registered'}</p>
                       </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800">
+                          {school.board_type} &bull; {school.curriculum}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(school)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-200 text-slate-700 hover:text-indigo-700 text-[11px] font-bold transition shadow-2xs"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit School</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(school.id, school.name)}
+                            disabled={deleteSchoolMutation.isPending}
+                            className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition disabled:opacity-50"
+                            title="Delete School"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Row 1: Student Enrollment & Book Delivery Status */}
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-center">
+                      <div className="p-2.5 rounded-lg bg-white border border-slate-100">
+                        <div className="text-[10px] uppercase font-semibold text-slate-500">Total Students</div>
+                        <div className="text-base font-extrabold text-slate-900">{stats.enrolledStudents}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-100">
+                        <div className="text-[10px] uppercase font-semibold text-emerald-700">Books Delivered</div>
+                        <div className="text-base font-extrabold text-emerald-700">{stats.delivered}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-100">
+                        <div className="text-[10px] uppercase font-semibold text-amber-700">Pending Students</div>
+                        <div className="text-base font-extrabold text-amber-700">{stats.pending}</div>
+                      </div>
+                    </div>
+
+                    {/* Row 2: School Book Stock Breakdown (Total, Remaining, Sold, Due) */}
+                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                      <div className="p-2 rounded-lg bg-blue-50/70 border border-blue-100">
+                        <div className="text-[9px] uppercase font-bold text-blue-700">Total Books</div>
+                        <div className="text-sm font-extrabold text-blue-900">{bkStats.total_books}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-emerald-50/70 border border-emerald-100">
+                        <div className="text-[9px] uppercase font-bold text-emerald-700">Remaining</div>
+                        <div className="text-sm font-extrabold text-emerald-800">{bkStats.remaining_books}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-indigo-50/70 border border-indigo-100">
+                        <div className="text-[9px] uppercase font-bold text-indigo-700">Sold</div>
+                        <div className="text-sm font-extrabold text-indigo-800">{bkStats.sold_books}</div>
+                      </div>
+                      <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-100">
+                        <div className="text-[9px] uppercase font-bold text-amber-700">Due</div>
+                        <div className="text-sm font-extrabold text-amber-800">{bkStats.due_books}</div>
+                      </div>
+                    </div>
+
+                    {/* Dispatch Progress Bar */}
+                    <div>
+                      <div className="flex justify-between text-xs font-medium text-slate-600 mb-1">
+                        <span>Delivery Progress</span>
+                        <span className="font-bold text-indigo-600">{stats.deliveryRate}%</span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className="h-full bg-indigo-600 rounded-full transition-all"
+                          style={{ width: `${stats.deliveryRate}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* School Card Direct Connections: Bundles, School Report, Bundle Logs */}
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/80">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSchoolBundles(school.id)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-2xs transition"
+                      >
+                        <Package className="w-3.5 h-3.5" />
+                        <span>Bundles ({bundleCount})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSchoolReport(school.id)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>School Report</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenBundleLogs(school.id)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        <span>Bundle Logs</span>
+                      </button>
+                    </div>
+
+                    {/* Bottom Bar: View Students & Upload Roster */}
+                    <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onNavigate) {
+                            onNavigate('students');
+                          } else {
+                            window.location.href = '/manage-students';
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition group"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>View Students ({stats.enrolledStudents})</span>
+                        <span className="group-hover:translate-x-0.5 transition-transform">&rarr;</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadStatus(null);
+                          setUploadFile(null);
+                          setUploadSchoolId(school.id);
+                          setIsUploadOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
+                      >
+                        <Upload className="w-3 h-3 text-indigo-600" />
+                        <span>Upload Roster</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredSchools.length === 0 && (
+              <div className="p-8 text-center text-xs text-slate-400">
+                {schools.length === 0
+                  ? 'No schools registered yet. Click "Register School" to add one.'
+                  : `No school matched "${schoolSearch}".`}
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Add / Edit School Modal */}
       {isAddOpen && (
@@ -684,19 +876,58 @@ export default function SchoolsManager() {
               </div>
             )}
 
-            {/* Real-time Inline Upload Status Message */}
+            {/* Real-time Inline Upload Status & Validation Errors */}
             {uploadStatus && (
-              <div className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 font-semibold ${
+              <div className={`p-3 rounded-xl border text-xs space-y-2.5 ${
                 uploadStatus.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-red-50 border-red-200 text-red-800'
               }`}>
-                {uploadStatus.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                <div className="flex items-start gap-2 font-semibold">
+                  {uploadStatus.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <span className="whitespace-pre-line">{uploadStatus.message}</span>
+                </div>
+
+                {uploadStatus.type === 'error' && Array.isArray(uploadStatus.data?.errors) && uploadStatus.data.errors.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="max-h-48 overflow-y-auto rounded-lg border border-red-200 bg-white">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-red-100/70 text-red-900 font-bold sticky top-0">
+                          <tr>
+                            <th className="py-1.5 px-2">Row</th>
+                            <th className="py-1.5 px-2">Student ID / Name</th>
+                            <th className="py-1.5 px-2">Column</th>
+                            <th className="py-1.5 px-2">Value</th>
+                            <th className="py-1.5 px-2">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-red-100">
+                          {uploadStatus.data.errors.map((errItem, idx) => (
+                            <tr key={`${errItem.row_number}-${errItem.field}-${idx}`}>
+                              <td className="py-1 px-2 font-mono font-bold text-slate-700">#{errItem.row_number}</td>
+                              <td className="py-1 px-2">
+                                <div className="font-mono font-semibold text-slate-900">{errItem.student_id}</div>
+                                <div className="text-[10px] text-slate-500">{errItem.student_name}</div>
+                              </td>
+                              <td className="py-1 px-2 font-bold text-red-700">{errItem.field}</td>
+                              <td className="py-1 px-2 font-mono text-slate-800">{errItem.value}</td>
+                              <td className="py-1 px-2 text-red-800">{errItem.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {Array.isArray(uploadStatus.data.allowed_classes) && (
+                      <div className="p-2 rounded-lg bg-white border border-slate-200 text-[10px] text-slate-600">
+                        <strong>Allowed Master Classes:</strong> {uploadStatus.data.allowed_classes.join(', ')}
+                      </div>
+                    )}
+                  </div>
                 )}
-                <span>{uploadStatus.message}</span>
               </div>
             )}
 
@@ -726,7 +957,7 @@ export default function SchoolsManager() {
               }`}>
                 <input
                   type="file"
-                  accept=".xlsx, .xls"
+                  accept=".xlsx, .xls, .csv"
                   required
                   disabled={schools.length === 0 || uploadRosterMutation.isPending}
                   onChange={(e) => {
@@ -736,7 +967,7 @@ export default function SchoolsManager() {
                   className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 disabled:opacity-50"
                 />
                 <p className="text-[11px] text-slate-400 mt-2">
-                  Columns: [Student ID, Student Name, Father Name, Class, Section, Email]
+                  Columns: [Student ID, Student Name, Father Name, Class, Section, Email] &bull; <strong>Max 500 rows per upload</strong>
                 </p>
               </div>
 

@@ -7,9 +7,10 @@ import {
   DollarSign,
   CheckCircle2,
   ArrowUpRight,
-  Database
+  Database,
+  UserCog
 } from 'lucide-react';
-import { schoolsAPI, itemsAPI, studentsAPI } from '../../services/api';
+import { schoolsAPI, itemsAPI, studentsAPI, reportsAPI } from '../../services/api';
 import { APP_NAME } from '../../config/appConfig';
 
 // Executive dashboard displaying real-time metrics and financial overview
@@ -31,6 +32,22 @@ export default function DashboardOverview({ onNavigate }) {
       return res.data || [];
     }
   });
+
+  // Query school-wise book inventory report summary
+  const { data: booksReportData } = useQuery({
+    queryKey: ['school-books-report', 'ALL', ''],
+    queryFn: async () => {
+      const res = await reportsAPI.getSchoolBooks();
+      return res.data || null;
+    }
+  });
+
+  const bookReportSummary = booksReportData?.summary || {
+    total_books: 0,
+    remaining_books: 0,
+    sold_books: 0,
+    due_books: 0
+  };
 
   const schools = schoolsData || [];
   const items = itemsData || [];
@@ -95,14 +112,16 @@ export default function DashboardOverview({ onNavigate }) {
         {/* Card 2 */}
         <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-sm hover:shadow-md transition">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Inventory Items</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Inventory Books</span>
             <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
               <BookOpen className="w-5 h-5" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-3">{items.length} Items</div>
-          <div className="text-xs text-slate-500 mt-1 flex items-center gap-1">
-            <span className="text-blue-600 font-semibold">{totalStock}</span> units in warehouse
+          <div className="text-2xl font-bold text-slate-900 mt-3">{bookReportSummary.total_books || totalStock} Total</div>
+          <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span><strong className="text-emerald-600">{totalStock}</strong> left</span>
+            <span>&bull; <strong className="text-indigo-600">{bookReportSummary.sold_books || 0}</strong> sold</span>
+            <span>&bull; <strong className="text-amber-600">{bookReportSummary.due_books || 0}</strong> due</span>
           </div>
         </div>
 
@@ -128,7 +147,7 @@ export default function DashboardOverview({ onNavigate }) {
               <Database className="w-5 h-5" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-3">7 Masters</div>
+          <div className="text-2xl font-bold text-slate-900 mt-3">6 Masters</div>
           <div className="text-xs text-emerald-600 mt-1 font-semibold flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5" /> Deletion Guard Enabled
           </div>
@@ -201,7 +220,7 @@ export default function DashboardOverview({ onNavigate }) {
               >
                 <div className="flex items-center gap-2.5">
                   <Database className="w-4 h-4 text-amber-600" />
-                  <span>Configure 7 Master Tables</span>
+                  <span>Configure 6 Master Tables</span>
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-slate-400" />
               </button>
@@ -216,14 +235,14 @@ export default function DashboardOverview({ onNavigate }) {
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-slate-400" />
               </button>
-              
+
               <button
                 onClick={() => onNavigate('schools')}
-                className="w-full p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/50 flex items-center justify-between text-left transition text-sm font-semibold text-slate-800"
+                className="w-full p-3 rounded-lg border border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/50 flex items-center justify-between text-left transition text-sm font-semibold text-slate-800"
               >
                 <div className="flex items-center gap-2.5">
-                  <School className="w-4 h-4 text-blue-600" />
-                  <span>Manage School Profiles & Reports</span>
+                  <School className="w-4 h-4 text-indigo-600" />
+                  <span>Manage School (Bundles, Stock &amp; Reports)</span>
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-slate-400" />
               </button>
@@ -235,6 +254,17 @@ export default function DashboardOverview({ onNavigate }) {
                 <div className="flex items-center gap-2.5">
                   <Users className="w-4 h-4 text-indigo-600" />
                   <span>Student Rosters & Checklist</span>
+                </div>
+                <ArrowUpRight className="w-4 h-4 text-slate-400" />
+              </button>
+
+              <button
+                onClick={() => onNavigate('users')}
+                className="w-full p-3 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/50 flex items-center justify-between text-left transition text-sm font-semibold text-slate-800"
+              >
+                <div className="flex items-center gap-2.5">
+                  <UserCog className="w-4 h-4 text-emerald-600" />
+                  <span>Manage Staff &amp; Users</span>
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-slate-400" />
               </button>

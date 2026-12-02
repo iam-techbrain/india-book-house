@@ -151,37 +151,11 @@ const Curriculum = sequelize.define('Curriculum', {
   timestamps: true
 });
 
-// 7. Role Master (e.g. admin, staff, accountant, teacher)
-const Role = sequelize.define('Role', {
-  id: {
-    type: DataTypes.INTEGER,
-    autoIncrement: true,
-    primaryKey: true
-  },
-  name: {
-    type: DataTypes.STRING,
-    allowNull: false,
-    unique: true
-  },
-  description: {
-    type: DataTypes.STRING,
-    allowNull: true
-  },
-  status: {
-    type: DataTypes.STRING,
-    defaultValue: 'ACTIVE'
-  }
-}, {
-  tableName: 'master_roles',
-  timestamps: true
-});
-
 module.exports = {
   ItemType,
   ClassGrade,
   Subject,
   AuthorPublisher,
   BoardType,
-  Curriculum,
-  Role
+  Curriculum
 };
