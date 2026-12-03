@@ -10,8 +10,8 @@ services:
     container_name: india-book-house-app
     restart: unless-stopped
     ports:
-      # Host:Container (Change "5000:5000" to "80:5000" if you want direct port 80 access)
-      - "5000:5000"
+      # Host:Container (Mapped host port 5001 -> container port 5000)
+      - "5001:5000"
     environment:
       - NODE_ENV=production
       - PORT=5000
