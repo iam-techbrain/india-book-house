@@ -11,6 +11,10 @@ COPY frontend/package*.json ./
 RUN npm install
 
 # Copy frontend source files and build production static bundle
+ARG VITE_APP_NAME="India Book Centre"
+ARG VITE_APP_SHORT_NAME="IBC"
+ENV VITE_APP_NAME=${VITE_APP_NAME}
+ENV VITE_APP_SHORT_NAME=${VITE_APP_SHORT_NAME}
 COPY frontend/ ./
 RUN npm run build
 
@@ -19,8 +23,10 @@ FROM node:20-slim AS runner
 WORKDIR /app
 
 # Set production environment variables
+ARG APP_NAME="India Book Centre"
 ENV NODE_ENV=production
 ENV PORT=5000
+ENV APP_NAME=${APP_NAME}
 
 # Install curl for Docker health checks
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
