@@ -4,13 +4,24 @@ const { normalizeItemsArray } = require('./inventoryStock');
 // Resolve canonical 3-state English status for a student checklist entry
 function resolveItemStatus(entry) {
   if (!entry) return 'PENDING';
-  const rawItemStatus = (entry.item_status || entry.status || '').toString().trim().toUpperCase();
+  const rawItemStatus = (entry.item_status || '').toString().trim().toUpperCase();
   const rawStatus = (entry.status || '').toString().trim().toUpperCase();
 
-  if (rawItemStatus === 'ISSUED' || rawStatus === 'ISSUED' || entry.purchased === true || rawStatus === 'YES') {
+  // Prefer explicit item_status when provided so UI 3-state switches stay authoritative
+  if (rawItemStatus === 'ISSUED' || rawItemStatus === 'TAKEN' || rawItemStatus === 'YES') {
     return 'ISSUED';
   }
-  if (rawItemStatus === 'DECLINED' || rawStatus === 'DECLINED') {
+  if (rawItemStatus === 'DECLINED' || rawItemStatus === 'NOT_TAKEN' || rawItemStatus === 'CUT') {
+    return 'DECLINED';
+  }
+  if (rawItemStatus === 'PENDING' || rawItemStatus === 'DUE' || rawItemStatus === 'OUT_OF_STOCK') {
+    return 'PENDING';
+  }
+
+  if (rawStatus === 'ISSUED' || rawStatus === 'TAKEN' || entry.purchased === true || rawStatus === 'YES') {
+    return 'ISSUED';
+  }
+  if (rawStatus === 'DECLINED' || rawStatus === 'NOT_TAKEN' || rawStatus === 'CUT') {
     return 'DECLINED';
   }
   return 'PENDING';
@@ -21,6 +32,7 @@ function formatStudentItemRow(row) {
   const plain = typeof row.toJSON === 'function' ? row.toJSON() : row;
   const canonicalStatus = resolveItemStatus(plain);
   const isIssued = canonicalStatus === 'ISSUED';
+  const isDuePaid = canonicalStatus === 'PENDING' && Boolean(plain.due_paid);
   const isOut = (plain.remarks || '').toString().toLowerCase().includes('out of stock');
   const price = parseFloat(plain.price) || 0;
   const qty = Math.max(1, parseInt(plain.qty) || 1);
@@ -38,10 +50,11 @@ function formatStudentItemRow(row) {
     qty,
     price,
     purchased: isIssued,
+    due_paid: isDuePaid,
     item_status: canonicalStatus,
     status: isIssued ? 'YES' : (canonicalStatus === 'DECLINED' ? 'DECLINED' : (isOut ? 'OUT_OF_STOCK' : 'NO')),
-    reason: plain.remarks || (isIssued ? 'Issued' : (canonicalStatus === 'DECLINED' ? 'Declined by Student' : 'Pending Delivery')),
-    subtotal: isIssued ? (parseFloat(plain.subtotal) || price * qty) : 0
+    reason: plain.remarks || (isIssued ? 'Issued' : (canonicalStatus === 'DECLINED' ? 'Not Taken (Declined)' : (isDuePaid ? 'Due (Advance Paid)' : 'Due (Pending)'))),
+    subtotal: (isIssued || isDuePaid) ? (parseFloat(plain.subtotal) || price * qty) : 0
   };
 }
 
@@ -72,6 +85,7 @@ function normalizeChecklistWithStatus(rawItems, bundleCodesSet = new Set(), defa
     }
 
     const isIssued = canonicalStatus === 'ISSUED';
+    const isDuePaid = canonicalStatus === 'PENDING' && Boolean(entry.due_paid);
     const legacyStatus = isIssued
       ? 'YES'
       : (canonicalStatus === 'DECLINED' ? 'DECLINED' : (isOutOfStock ? 'OUT_OF_STOCK' : 'NO'));
@@ -79,6 +93,7 @@ function normalizeChecklistWithStatus(rawItems, bundleCodesSet = new Set(), defa
     let reason = entry.reason;
     if (isIssued) reason = 'Issued';
     else if (canonicalStatus === 'DECLINED') reason = 'Declined by Student';
+    else if (isDuePaid) reason = 'Due (Advance Paid)';
     else if (isOutOfStock) reason = 'Out of Stock';
     else reason = 'Pending Delivery';
 
@@ -92,12 +107,13 @@ function normalizeChecklistWithStatus(rawItems, bundleCodesSet = new Set(), defa
       qty,
       price,
       purchased: isIssued,
+      due_paid: isDuePaid,
       item_status: canonicalStatus,
       status: legacyStatus,
       reason,
       bundle_id: sourceType === 'BUNDLE' ? (entry.bundle_id || defaultBundleMeta?.id || null) : null,
       bundle_code: sourceType === 'BUNDLE' ? (entry.bundle_code || defaultBundleMeta?.bundle_code || null) : null,
-      subtotal: isIssued ? price * qty : 0
+      subtotal: (isIssued || isDuePaid) ? price * qty : 0
     });
   }
 
@@ -183,6 +199,7 @@ async function replaceStudentItemsRows(student, normalizedItems, { actorName = '
   const payload = rows.map((entry) => {
     const code = (entry.code || entry.item_code || '').toString().trim().toUpperCase();
     const st = resolveItemStatus(entry);
+    const isDuePaid = st === 'PENDING' && Boolean(entry.due_paid);
     const qty = Math.max(1, parseInt(entry.qty) || 1);
     const price = parseFloat(entry.price) || 0;
     return {
@@ -201,7 +218,8 @@ async function replaceStudentItemsRows(student, normalizedItems, { actorName = '
       qty,
       price,
       status: st,
-      subtotal: st === 'ISSUED' ? (parseFloat(entry.subtotal) || price * qty) : 0,
+      due_paid: isDuePaid,
+      subtotal: (st === 'ISSUED' || isDuePaid) ? (parseFloat(entry.subtotal) || price * qty) : 0,
       issued_at: st === 'ISSUED' ? now : null,
       updated_by: actorName || 'Admin',
       remarks: entry.reason || null

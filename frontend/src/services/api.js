@@ -112,6 +112,7 @@ export const studentsAPI = {
 
 export const reportsAPI = {
   getSchoolBooks: (params) => api.get('/reports/school-books', { params }),
+  getStudentBundleBooks: (params) => api.get('/reports/student-bundle-books', { params }),
   getStockLogs: (params) => api.get('/reports/stock-logs', { params })
 };
 

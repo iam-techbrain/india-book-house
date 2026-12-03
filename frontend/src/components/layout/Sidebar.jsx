@@ -17,7 +17,8 @@ import {
   Compass,
   Home,
   X,
-  Download
+  Download,
+  BarChart3
 } from 'lucide-react';
 import PwaInstallModal from '../common/PwaInstallModal';
 import { APP_NAME } from '../../config/appConfig';
@@ -55,6 +56,7 @@ export default function Sidebar({
     { id: 'books', label: 'Manage Books & Items', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'schools', label: 'Manage School', icon: <School className="w-5 h-5" /> },
     { id: 'students', label: 'Manage Students & Checklist', icon: <GraduationCap className="w-5 h-5" /> },
+    { id: 'school-books-report', label: 'Bundle & Book Reports', icon: <BarChart3 className="w-5 h-5" /> },
     { id: 'users', label: 'Manage Staff & Users', icon: <UserCog className="w-5 h-5" /> }
   ];
 
@@ -191,8 +193,7 @@ export default function Sidebar({
                 currentView === item.id ||
                 (item.id === 'schools' && (
                   currentView === 'bundles' ||
-                  currentView === 'school-dispatch' ||
-                  currentView === 'school-books-report'
+                  currentView === 'school-dispatch'
                 ));
               return (
                 <button

@@ -15,6 +15,7 @@ const {
 const { sendSuccess, sendError } = require('../utils/response');
 const { syncStockDelta, extractActorName } = require('../utils/inventoryStock');
 const {
+  resolveItemStatus,
   normalizeChecklistWithStatus,
   getStudentItemsMap,
   replaceStudentItemsRows,
@@ -67,15 +68,52 @@ async function packBundleStock({
 }
 
 // Apply a BookBundle directly onto a student record and sync SQL StudentItem + BookBundleItem rows
-async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff', staffName = null }) {
+async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff', staffName = null, itemStatuses = null }) {
   const [bundleItemsMap, studentItemsMap] = await Promise.all([
     getBundleItemsMap([bundle.id]),
     getStudentItemsMap([student.id])
   ]);
   const bundleItems = bundleItemsMap.get(bundle.id) || [];
   const oldItems = (studentItemsMap.get(student.id) || []).map((it) => ({ ...it }));
-  const wasAlreadyAssigned = Number(student.bundle_id) === Number(bundle.id)
-    && oldItems.some((it) => it && (it.purchased === true || it.status === 'YES' || it.item_status === 'ISSUED') && (it.source_type === 'BUNDLE' || !it.source_type));
+  const prevBundleId = student.bundle_id ? Number(student.bundle_id) : null;
+  const isSameBundle = prevBundleId === Number(bundle.id);
+  const wasAlreadyAssigned = isSameBundle
+    && oldItems.some((it) => it && (it.purchased === true || it.status === 'YES' || it.item_status === 'ISSUED' || it.item_status === 'DECLINED' || it.item_status === 'PENDING') && (it.source_type === 'BUNDLE' || !it.source_type));
+
+  // If student is switching from a different bundle, revert previous bundle per-item counters first
+  if (prevBundleId && !isSameBundle) {
+    await syncBundlePerItemDelta(prevBundleId, oldItems, []);
+    const oldBundle = await BookBundle.findByPk(prevBundleId);
+    if (oldBundle) {
+      await oldBundle.update({
+        issued_qty: Math.max(0, (parseInt(oldBundle.issued_qty) || 0) - 1)
+      });
+    }
+  }
+
+  // Normalize optional per-book status overrides (ISSUED / DECLINED / PENDING) and due_paid flags
+  const statusOverrideMap = new Map();
+  const duePaidOverrideMap = new Map();
+  if (Array.isArray(itemStatuses)) {
+    for (const entry of itemStatuses) {
+      if (!entry) continue;
+      const code = (entry.code || entry.item_code || '').toString().trim().toUpperCase();
+      if (!code) continue;
+      statusOverrideMap.set(code, resolveItemStatus(entry));
+      if (entry.due_paid !== undefined) duePaidOverrideMap.set(code, Boolean(entry.due_paid));
+    }
+  } else if (itemStatuses && typeof itemStatuses === 'object') {
+    for (const [rawCode, rawVal] of Object.entries(itemStatuses)) {
+      const code = (rawCode || '').toString().trim().toUpperCase();
+      if (!code) continue;
+      if (typeof rawVal === 'string') {
+        statusOverrideMap.set(code, resolveItemStatus({ item_status: rawVal, status: rawVal }));
+      } else if (rawVal && typeof rawVal === 'object') {
+        statusOverrideMap.set(code, resolveItemStatus(rawVal));
+        if (rawVal.due_paid !== undefined) duePaidOverrideMap.set(code, Boolean(rawVal.due_paid));
+      }
+    }
+  }
 
   const existingByCode = new Map();
   for (const it of oldItems) {
@@ -86,8 +124,11 @@ async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff'
 
   const bundleCodes = new Set();
   const nextItems = [];
+  let issuedCount = 0;
+  let declinedCount = 0;
+  let dueCount = 0;
 
-  // Place bundle items in Section 1 (source_type: BUNDLE) with status ISSUED
+  // Place bundle items in Section 1 (source_type: BUNDLE) with 3-state status (ISSUED / DECLINED / PENDING)
   for (const bItem of bundleItems) {
     const code = (bItem.item_code || bItem.code || '').toString().trim().toUpperCase();
     if (!code) continue;
@@ -96,6 +137,28 @@ async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff'
     const qty = Math.max(1, parseInt(bItem.qty_per_bundle) || 1);
     const price = parseFloat(bItem.price) || 0;
     const prevEntry = existingByCode.get(code) || {};
+    const prevWasIssuedSameBundle = isSameBundle && resolveItemStatus(prevEntry) === 'ISSUED';
+    const hasPackedStock = (parseInt(bItem.prepared_qty) || 0) > 0;
+    const bundleItemRemaining = parseInt(bItem.remaining_qty) || 0;
+    const isOutInBundle = hasPackedStock && !prevWasIssuedSameBundle && bundleItemRemaining < qty;
+
+    let chosenStatus = statusOverrideMap.has(code)
+      ? statusOverrideMap.get(code)
+      : (isOutInBundle ? 'PENDING' : 'ISSUED');
+
+    // Prevent issuing more than available packed bundle stock when packed quantities are tracked
+    if (chosenStatus === 'ISSUED' && isOutInBundle) {
+      chosenStatus = 'PENDING';
+    }
+
+    const isIssued = chosenStatus === 'ISSUED';
+    const isDeclined = chosenStatus === 'DECLINED';
+    const isDuePaid = chosenStatus === 'PENDING' && (
+      duePaidOverrideMap.has(code) ? duePaidOverrideMap.get(code) : Boolean(prevEntry.due_paid)
+    );
+    if (isIssued) issuedCount += 1;
+    else if (isDeclined) declinedCount += 1;
+    else dueCount += 1;
 
     nextItems.push({
       ...prevEntry,
@@ -107,13 +170,18 @@ async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff'
       source_type: 'BUNDLE',
       price,
       qty,
-      purchased: true,
-      item_status: 'ISSUED',
-      status: 'YES',
-      reason: `Issued (${bundle.bundle_code})`,
+      purchased: isIssued,
+      due_paid: isDuePaid,
+      item_status: chosenStatus,
+      status: isIssued ? 'YES' : (isDeclined ? 'DECLINED' : (isOutInBundle ? 'OUT_OF_STOCK' : 'NO')),
+      reason: isIssued
+        ? `Issued (${bundle.bundle_code})`
+        : (isDeclined
+          ? 'Not Taken (Declined)'
+          : (isDuePaid ? 'Due (Advance Paid)' : (isOutInBundle ? 'Out of Stock (Due)' : 'Due (Pending Delivery)'))),
       bundle_id: bundle.id,
       bundle_code: bundle.bundle_code,
-      subtotal: price * qty
+      subtotal: (isIssued || isDuePaid) ? price * qty : 0
     });
   }
 
@@ -158,7 +226,7 @@ async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff'
   });
 
   // Update per-item remaining/issued quantities on book_bundle_items rows
-  await syncBundlePerItemDelta(bundle.id, oldItems, normalizedNext);
+  await syncBundlePerItemDelta(bundle.id, isSameBundle ? oldItems : [], normalizedNext);
 
   if (!wasAlreadyAssigned) {
     const prevRem = parseInt(bundle.remaining_qty) || 0;
@@ -184,13 +252,19 @@ async function applyBundleToStudentRecord({ bundle, student, actorName = 'Staff'
       student_name: student.student_name,
       staff_name: staffName || null,
       performed_by: actorName || 'Staff',
-      remarks: `Issued bundle to ${student.student_name} (${student.student_id})`
+      remarks: `Assigned bundle to ${student.student_name} (${student.student_id}) — Taken: ${issuedCount}, Cut: ${declinedCount}, Due: ${dueCount}`
     });
   }
 
   return {
     student,
     bundle,
+    items: normalizedNext,
+    status_counts: {
+      issued_count: issuedCount,
+      declined_count: declinedCount,
+      pending_count: dueCount
+    },
     total_payment: newTotalPayment,
     net_payable: newNetPayable,
     due_amount: newDueAmount,
@@ -544,7 +618,8 @@ router.post('/:id/apply-to-student', async (req, res) => {
       bundle,
       student,
       actorName: extractActorName(req),
-      staffName: req.body.staff_name || null
+      staffName: req.body.staff_name || null,
+      itemStatuses: req.body.item_statuses || req.body.items || null
     });
 
     return sendSuccess(

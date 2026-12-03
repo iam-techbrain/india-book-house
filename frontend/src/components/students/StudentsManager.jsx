@@ -20,10 +20,51 @@ import {
   Trash2,
   List,
   Receipt,
-  Edit2
+  Edit2,
+  AlertTriangle,
+  Clock,
+  Check,
+  Minus
 } from 'lucide-react';
 import { studentsAPI, schoolsAPI, mastersAPI, bundlesAPI } from '../../services/api';
 import StudentBillModal from './StudentBillModal';
+
+// Canonical 3-state status helper for student bundle/checklist items
+function getItemStatus(it) {
+  if (!it) return 'PENDING';
+  const explicit = (it.item_status || '').toString().trim().toUpperCase();
+  if (explicit === 'ISSUED' || explicit === 'DECLINED' || explicit === 'PENDING') return explicit;
+  const legacy = (it.status || '').toString().trim().toUpperCase();
+  if (legacy === 'YES' || legacy === 'ISSUED' || it.purchased === true) return 'ISSUED';
+  if (legacy === 'DECLINED') return 'DECLINED';
+  return 'PENDING';
+}
+
+function applyStatusToItem(it, nextStatus, duePaid = false) {
+  const price = parseFloat(it.price) || 0;
+  const qty = Math.max(1, parseInt(it.qty) || 1);
+  const isIssued = nextStatus === 'ISSUED';
+  const isDeclined = nextStatus === 'DECLINED';
+  const isDuePaid = nextStatus === 'PENDING' && Boolean(duePaid);
+  return {
+    ...it,
+    purchased: isIssued,
+    due_paid: isDuePaid,
+    item_status: nextStatus,
+    status: isIssued ? 'YES' : (isDeclined ? 'DECLINED' : 'NO'),
+    reason: isIssued ? 'Issued' : (isDeclined ? 'Not Taken (Declined)' : (isDuePaid ? 'Due (Advance Paid)' : 'Due (Pending Delivery)')),
+    subtotal: (isIssued || isDuePaid) ? (price * qty) : 0
+  };
+}
+
+function getBundleStatusEntry(val) {
+  if (!val) return { item_status: 'ISSUED', due_paid: false };
+  if (typeof val === 'string') return { item_status: val, due_paid: false };
+  return {
+    item_status: val.item_status || 'ISSUED',
+    due_paid: (val.item_status || 'ISSUED') === 'PENDING' && Boolean(val.due_paid)
+  };
+}
 
 export default function StudentsManager() {
   const queryClient = useQueryClient();
@@ -103,8 +144,14 @@ export default function StudentsManager() {
     father_name: '',
     email: '',
     auto_check_all: false,
-    bundle_id: ''
+    bundle_id: '',
+    item_statuses: {}
   });
+
+  // Assign Bundle & Per-Book Status Modal State
+  const [bundleModalStudent, setBundleModalStudent] = useState(null);
+  const [bundleModalBundleId, setBundleModalBundleId] = useState('');
+  const [bundleItemStatuses, setBundleItemStatuses] = useState({});
 
   // Excel Roster Upload State
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -247,24 +294,81 @@ export default function StudentsManager() {
       (b) => Number(b.school_id) === Number(sid) && Number(b.class_id) === Number(cid) && b.status === 'ACTIVE'
     );
 
-  // Apply Bundle directly onto an enrolled student
+  // Apply Bundle directly onto an enrolled student (with optional per-book 3-state statuses)
   const applyBundleMutation = useMutation({
-    mutationFn: async ({ bundleId, studentId }) => bundlesAPI.applyToStudent(bundleId, { student_id: studentId }),
+    mutationFn: async ({ bundleId, studentId, itemStatuses }) =>
+      bundlesAPI.applyToStudent(bundleId, {
+        student_id: studentId,
+        ...(itemStatuses ? { item_statuses: itemStatuses } : {})
+      }),
     onSuccess: (res) => {
       setErrorMsg(null);
-      setSuccessMsg(res?.message || 'Book bundle applied to student');
+      setSuccessMsg(res?.message || 'Book bundle assigned to student');
+      setBundleModalStudent(null);
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
       queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
       queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
       queryClient.invalidateQueries({ queryKey: ['school-stock'] });
       queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
       queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['student-bundle-books-report'] });
       queryClient.invalidateQueries({ queryKey: ['items'] });
     },
     onError: (err) => {
       setErrorMsg(err.message || 'Failed to apply bundle to student');
     }
   });
+
+  // Build initial per-book 3-state map for a bundle & optional existing student items
+  const buildDefaultBundleStatuses = (bundle, existingItems = [], preserveStudentBundleId = null) => {
+    const map = {};
+    if (!bundle) return map;
+    const existingByCode = new Map();
+    if (preserveStudentBundleId && Number(preserveStudentBundleId) === Number(bundle.id)) {
+      (existingItems || []).forEach((it) => {
+        const c = (it.code || it.item_code || '').toString().trim().toUpperCase();
+        if (c) {
+          const st = getItemStatus(it);
+          existingByCode.set(c, { item_status: st, due_paid: st === 'PENDING' && Boolean(it.due_paid) });
+        }
+      });
+    }
+    const items = bundle.items_json || bundle.items || [];
+    items.forEach((bItem) => {
+      const code = (bItem.item_code || bItem.code || '').toString().trim().toUpperCase();
+      if (!code) return;
+      if (existingByCode.has(code)) {
+        map[code] = existingByCode.get(code);
+        return;
+      }
+      const qtyPer = Math.max(1, parseInt(bItem.qty_per_bundle) || 1);
+      const hasPacked = (parseInt(bItem.prepared_qty) || 0) > 0;
+      const rem = parseInt(bItem.remaining_qty) || 0;
+      map[code] = {
+        item_status: (hasPacked && rem < qtyPer) ? 'PENDING' : 'ISSUED',
+        due_paid: false
+      };
+    });
+    return map;
+  };
+
+  const openAssignBundleModal = (student) => {
+    const matching = getBundlesForStudent(student.school_id, student.class_id);
+    if (matching.length === 0) {
+      setErrorMsg('No active book bundle found for this school and class. Please create one in Manage School -> Bundles first.');
+      return;
+    }
+    const preferred = (student.bundle_id && matching.find((b) => Number(b.id) === Number(student.bundle_id)))
+      || matching.find((b) => (parseInt(b.remaining_qty) || 0) > 0)
+      || matching[0];
+    let existingItems = student.items_checklist || [];
+    if (typeof existingItems === 'string') {
+      try { existingItems = JSON.parse(existingItems); } catch (e) { existingItems = []; }
+    }
+    setBundleModalStudent(student);
+    setBundleModalBundleId(String(preferred.id));
+    setBundleItemStatuses(buildDefaultBundleStatuses(preferred, existingItems, student.bundle_id));
+  };
 
   // Delete Student Mutation (restores purchased book stock automatically on backend)
   const deleteStudentMutation = useMutation({
@@ -320,6 +424,7 @@ export default function StudentsManager() {
       queryClient.invalidateQueries({ queryKey: ['schools'] });
       queryClient.invalidateQueries({ queryKey: ['items'] });
       queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['student-bundle-books-report'] });
       queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
       queryClient.invalidateQueries({ queryKey: ['school-stock'] });
       queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
@@ -330,29 +435,8 @@ export default function StudentsManager() {
     }
   });
 
-  // Inline book checkbox toggle directly in the table row
-  const handleInlineToggle = async (student, itemIndex) => {
-    let items = student.items_checklist || [];
-    if (typeof items === 'string') {
-      try { items = JSON.parse(items); } catch (e) { items = []; }
-    }
-    const updatedItems = items.map((it, idx) => {
-      if (idx === itemIndex) {
-        const newPurchased = !it.purchased;
-        const price = parseFloat(it.price) || 0;
-        const qty = parseInt(it.qty) || 1;
-        return {
-          ...it,
-          purchased: newPurchased,
-          status: newPurchased ? 'YES' : 'NO',
-          reason: newPurchased ? 'Purchased' : 'Not purchased',
-          subtotal: newPurchased ? (price * qty) : 0
-        };
-      }
-      return it;
-    });
-
-    // Calculate real-time numbers locally
+  // Shared optimistic update + debounced save for inline 3-state checklist edits
+  const commitInlineChecklistUpdate = (student, updatedItems) => {
     const gross = updatedItems.reduce((acc, it) => acc + (parseFloat(it.subtotal) || 0), 0);
     const conc = parseFloat(student.concession) || 0;
     const net = Math.max(0, gross - conc);
@@ -362,7 +446,10 @@ export default function StudentsManager() {
     if (due === 0 && net > 0) status = 'PAID';
     else if (paid > 0 && due > 0) status = 'PARTIAL';
 
-    // Optimistically update cached roster
+    const issuedCount = updatedItems.filter((i) => getItemStatus(i) === 'ISSUED').length;
+    const declinedCount = updatedItems.filter((i) => getItemStatus(i) === 'DECLINED').length;
+    const pendingCount = updatedItems.filter((i) => getItemStatus(i) === 'PENDING').length;
+
     queryClient.setQueryData(
       [
         'students-roster',
@@ -378,7 +465,10 @@ export default function StudentsManager() {
             return {
               ...s,
               items_checklist: updatedItems,
-              purchased_items_count: updatedItems.filter((i) => i.purchased).length,
+              purchased_items_count: issuedCount,
+              issued_items_count: issuedCount,
+              declined_items_count: declinedCount,
+              pending_items_count: pendingCount,
               total_payment: gross,
               net_payable: net,
               due_amount: due,
@@ -391,7 +481,6 @@ export default function StudentsManager() {
       }
     );
 
-    // Debounced Auto-Save to avoid high-frequency database thrashing
     setSavingStatus((prev) => ({ ...prev, [student.id]: 'saving' }));
 
     if (saveTimeoutsRef.current[student.id]) {
@@ -403,6 +492,9 @@ export default function StudentsManager() {
         await studentsAPI.updateChecklist(student.id, { checked_items: updatedItems });
         queryClient.invalidateQueries({ queryKey: ['items'] });
         queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+        queryClient.invalidateQueries({ queryKey: ['student-bundle-books-report'] });
+        queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
+        queryClient.invalidateQueries({ queryKey: ['book-bundles'] });
         queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
         queryClient.invalidateQueries({ queryKey: ['school-stock'] });
         queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
@@ -426,96 +518,37 @@ export default function StudentsManager() {
     }, 600);
   };
 
-  // Inline Select All or Clear All for a student's row
-  const handleInlineToggleAll = async (student, selectAll) => {
+  // Inline 3-state status change (ISSUED = Taken, DECLINED = Not Taken/Line Cut, PENDING = Due)
+  const handleInlineSetItemStatus = (student, itemIndex, nextStatus, duePaid = false) => {
     let items = student.items_checklist || [];
     if (typeof items === 'string') {
       try { items = JSON.parse(items); } catch (e) { items = []; }
     }
-    const updatedItems = items.map((it) => {
-      if (it.status === 'OUT_OF_STOCK') return it;
-      const newPurchased = selectAll;
-      const price = parseFloat(it.price) || 0;
-      const qty = parseInt(it.qty) || 1;
-      return {
-        ...it,
-        purchased: newPurchased,
-        status: newPurchased ? 'YES' : 'NO',
-        reason: newPurchased ? 'Purchased' : 'Not purchased',
-        subtotal: newPurchased ? (price * qty) : 0
-      };
-    });
+    const updatedItems = items.map((it, idx) => (idx === itemIndex ? applyStatusToItem(it, nextStatus, duePaid) : it));
+    commitInlineChecklistUpdate(student, updatedItems);
+  };
 
-    const gross = updatedItems.reduce((acc, it) => acc + (parseFloat(it.subtotal) || 0), 0);
-    const conc = parseFloat(student.concession) || 0;
-    const net = Math.max(0, gross - conc);
-    const paid = parseFloat(student.paid_amount) || 0;
-    const due = Math.max(0, net - paid);
-    let status = 'UNPAID';
-    if (due === 0 && net > 0) status = 'PAID';
-    else if (paid > 0 && due > 0) status = 'PARTIAL';
-
-    queryClient.setQueryData(
-      [
-        'students-roster',
-        appliedFilters.schoolId,
-        appliedFilters.classId,
-        appliedFilters.sectionId,
-        appliedFilters.paymentStatus
-      ],
-      (old) => {
-        if (!old || !old.students) return old;
-        const updatedStudents = old.students.map((s) => {
-          if (s.id === student.id) {
-            return {
-              ...s,
-              items_checklist: updatedItems,
-              purchased_items_count: updatedItems.filter((i) => i.purchased).length,
-              total_payment: gross,
-              net_payable: net,
-              due_amount: due,
-              payment_status: status
-            };
-          }
-          return s;
-        });
-        return { ...old, students: updatedStudents };
-      }
-    );
-
-    // Debounced Auto-Save for toggle all
-    setSavingStatus((prev) => ({ ...prev, [student.id]: 'saving' }));
-
-    if (saveTimeoutsRef.current[student.id]) {
-      clearTimeout(saveTimeoutsRef.current[student.id]);
+  // Toggle whether a PENDING (Due) book's money has already been paid in advance
+  const handleInlineToggleDuePaid = (student, itemIndex) => {
+    let items = student.items_checklist || [];
+    if (typeof items === 'string') {
+      try { items = JSON.parse(items); } catch (e) { items = []; }
     }
+    const updatedItems = items.map((it, idx) => {
+      if (idx !== itemIndex) return it;
+      return applyStatusToItem(it, 'PENDING', !Boolean(it.due_paid));
+    });
+    commitInlineChecklistUpdate(student, updatedItems);
+  };
 
-    saveTimeoutsRef.current[student.id] = setTimeout(async () => {
-      try {
-        await studentsAPI.updateChecklist(student.id, { checked_items: updatedItems });
-        queryClient.invalidateQueries({ queryKey: ['items'] });
-        queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
-        queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
-        queryClient.invalidateQueries({ queryKey: ['school-stock'] });
-        queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
-        setSavingStatus((prev) => ({ ...prev, [student.id]: 'saved' }));
-        setTimeout(() => {
-          setSavingStatus((prev) => {
-            const next = { ...prev };
-            delete next[student.id];
-            return next;
-          });
-        }, 2000);
-      } catch (err) {
-        setErrorMsg(err.message || 'Failed to update all items');
-        queryClient.invalidateQueries({ queryKey: ['students-roster'] });
-        setSavingStatus((prev) => {
-          const next = { ...prev };
-          delete next[student.id];
-          return next;
-        });
-      }
-    }, 600);
+  // Inline Set All items for a student's row to ISSUED / DECLINED / PENDING
+  const handleInlineSetAllStatus = (student, nextStatus) => {
+    let items = student.items_checklist || [];
+    if (typeof items === 'string') {
+      try { items = JSON.parse(items); } catch (e) { items = []; }
+    }
+    const updatedItems = items.map((it) => applyStatusToItem(it, nextStatus));
+    commitInlineChecklistUpdate(student, updatedItems);
   };
 
   // TanStack Mutation for Registering Student
@@ -533,13 +566,15 @@ export default function StudentsManager() {
         father_name: '',
         email: '',
         auto_check_all: false,
-        bundle_id: ''
+        bundle_id: '',
+        item_statuses: {}
       });
       queryClient.invalidateQueries({ queryKey: ['students-roster'] });
       queryClient.invalidateQueries({ queryKey: ['students-school-list'] });
       queryClient.invalidateQueries({ queryKey: ['schools'] });
       queryClient.invalidateQueries({ queryKey: ['items'] });
       queryClient.invalidateQueries({ queryKey: ['school-books-report'] });
+      queryClient.invalidateQueries({ queryKey: ['student-bundle-books-report'] });
       queryClient.invalidateQueries({ queryKey: ['stock-logs'] });
       queryClient.invalidateQueries({ queryKey: ['school-stock'] });
       queryClient.invalidateQueries({ queryKey: ['school-dispatch-logs'] });
@@ -803,31 +838,16 @@ export default function StudentsManager() {
     });
   };
 
-  // Modal toggle item
-  const toggleItem = (index) => {
-    const updated = [...checklistItems];
-    const item = updated[index];
-    const newPurchased = !item.purchased;
-    const price = parseFloat(item.price) || 0;
-    const qty = parseInt(item.qty) || 1;
-
-    item.purchased = newPurchased;
-    item.status = newPurchased ? 'YES' : 'NO';
-    item.reason = newPurchased ? 'Purchased' : 'Pending Selection';
-    item.subtotal = newPurchased ? (price * qty) : 0;
-
-    setChecklistItems(updated);
+  // Modal set 3-state status for an item (ISSUED / DECLINED / PENDING)
+  const setModalItemStatus = (index, nextStatus, duePaid = false) => {
+    setChecklistItems((prev) => prev.map((it, idx) => (idx === index ? applyStatusToItem(it, nextStatus, duePaid) : it)));
   };
 
-  // Modal mark out of stock
-  const markOutOfStock = (index) => {
-    const updated = [...checklistItems];
-    const item = updated[index];
-    item.purchased = false;
-    item.status = 'OUT_OF_STOCK';
-    item.reason = 'Out of stock in library';
-    item.subtotal = 0;
-    setChecklistItems(updated);
+  const toggleModalDuePaid = (index) => {
+    setChecklistItems((prev) => prev.map((it, idx) => {
+      if (idx !== index) return it;
+      return applyStatusToItem(it, 'PENDING', !Boolean(it.due_paid));
+    }));
   };
 
   // Calculate real-time numbers in Details modal
@@ -871,7 +891,8 @@ export default function StudentsManager() {
       father_name: registerForm.father_name,
       email: registerForm.email,
       auto_check_all: registerForm.bundle_id ? false : registerForm.auto_check_all,
-      bundle_id: registerForm.bundle_id ? parseInt(registerForm.bundle_id) : null
+      bundle_id: registerForm.bundle_id ? parseInt(registerForm.bundle_id) : null,
+      item_statuses: registerForm.bundle_id ? registerForm.item_statuses : null
     });
   };
 
@@ -933,7 +954,8 @@ export default function StudentsManager() {
               const preferred = matchingBundles.find((b) => (parseInt(b.remaining_qty) || 0) > 0) || matchingBundles[0];
               setRegisterForm((prev) => ({
                 ...prev,
-                bundle_id: preferred ? String(preferred.id) : ''
+                bundle_id: preferred ? String(preferred.id) : '',
+                item_statuses: preferred ? buildDefaultBundleStatuses(preferred) : {}
               }));
               setIsRegisterOpen(true);
             }}
@@ -1162,29 +1184,73 @@ export default function StudentsManager() {
                             </span>
                           </td>
                           <td className="py-3 px-4">
-                            <div className="flex items-center gap-2">
-                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${
-                                st.purchased_qty_total > 0
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}>
-                                {st.purchased_items_count} / {st.total_items_count} ({st.purchased_qty_total} qty)
-                              </span>
-                            </div>
-                            {st.purchased_books && st.purchased_books.length > 0 && (
-                              <div className="flex flex-wrap gap-1 mt-1 max-w-xs">
-                                {st.purchased_books.slice(0, 3).map((bk, idx) => (
-                                  <span key={idx} className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-medium truncate max-w-[130px]" title={bk.name}>
-                                    {bk.name}{bk.qty > 1 ? ` x${bk.qty}` : ''}
-                                  </span>
-                                ))}
-                                {st.purchased_books.length > 3 && (
-                                  <span className="text-[10px] font-bold text-slate-500">
-                                    +{st.purchased_books.length - 3} more
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            {(() => {
+                              const allList = st.items_checklist || [];
+                              const takenCount = allList.filter((i) => getItemStatus(i) === 'ISSUED').length;
+                              const declinedCount = allList.filter((i) => getItemStatus(i) === 'DECLINED').length;
+                              const dueCount = allList.filter((i) => getItemStatus(i) === 'PENDING').length;
+                              return (
+                                <>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {st.bundle_name && (
+                                      <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[10px] font-bold">
+                                        📦 {st.bundle_name}
+                                      </span>
+                                    )}
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-emerald-50 text-emerald-700 border-emerald-200">
+                                      ✓ {takenCount} Taken
+                                    </span>
+                                    {declinedCount > 0 && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-slate-100 text-slate-600 border-slate-300 line-through">
+                                        {declinedCount} Cut
+                                      </span>
+                                    )}
+                                    {dueCount > 0 && (
+                                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-amber-50 text-amber-800 border-amber-300">
+                                        <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                                        {dueCount} Due
+                                      </span>
+                                    )}
+                                  </div>
+                                  {allList.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1 max-w-xs">
+                                      {allList.slice(0, 4).map((bk, idx) => {
+                                        const stCode = getItemStatus(bk);
+                                        if (stCode === 'DECLINED') {
+                                          return (
+                                            <span key={idx} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-medium line-through truncate max-w-[130px]" title={`${bk.name} (Not Taken)`}>
+                                              {bk.name}
+                                            </span>
+                                          );
+                                        }
+                                        if (stCode === 'PENDING') {
+                                          return (
+                                            <span key={idx} className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold truncate max-w-[165px] ${
+                                              bk.due_paid
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                                : 'bg-amber-50 text-amber-800 border-amber-300'
+                                            }`} title={`${bk.name} (${bk.due_paid ? 'Book Due • ₹ Paid' : 'Due / Pending'})`}>
+                                              <AlertTriangle className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                              <span className="truncate">{bk.name}{bk.due_paid ? ' (₹Paid)' : ''}</span>
+                                            </span>
+                                          );
+                                        }
+                                        return (
+                                          <span key={idx} className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-medium truncate max-w-[130px]" title={bk.name}>
+                                            {bk.name}{bk.qty > 1 ? ` x${bk.qty}` : ''}
+                                          </span>
+                                        );
+                                      })}
+                                      {allList.length > 4 && (
+                                        <span className="text-[10px] font-bold text-slate-500">
+                                          +{allList.length - 4} more
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="py-3 px-3 text-right whitespace-nowrap font-mono">
                             <div className="text-slate-900 font-bold">Net: ₹{st.net_payable}</div>
@@ -1592,110 +1658,184 @@ export default function StudentsManager() {
                         </div>
                       </td>
 
-                      {/* 2. Interactive Sub-line Books Checklist: Full width, scrollable items, exact h-[165px] */}
+                      {/* 2. Interactive Sub-line Books Checklist: 3-state (Taken / Not Taken Line-Cut / Due Sign) */}
                       <td className="py-2 px-1.5 align-top">
-                        {items.length === 0 ? (
-                          <div className={`w-full h-[165px] p-3 text-center text-[11px] text-slate-400 italic rounded-xl border flex items-center justify-center ${cardHighlightClass}`}>
-                            No books mapped for this class
-                          </div>
-                        ) : (
-                          <div className={`w-full h-[165px] rounded-xl p-2.5 flex flex-col transition-all ${cardHighlightClass}`}>
-                            {/* Header with Quick All / None Selection and Live Auto-Save Indicator */}
-                            <div className="flex items-center justify-between text-[10px] font-bold pb-1.5 mb-1 border-b border-slate-200 shrink-0">
-                              <div className="flex items-center gap-2">
-                                <span className="text-slate-600">
-                                  Selected: <span className="text-blue-700 font-extrabold">{checkedCount}</span> / {items.length}
-                                </span>
-                                {savingStatus[student.id] === 'saving' && (
-                                  <span className="text-[10px] text-blue-600 font-bold animate-pulse flex items-center gap-0.5">
-                                    💾 Saving...
-                                  </span>
-                                )}
-                                {savingStatus[student.id] === 'saved' && (
-                                  <span className="text-[10px] text-emerald-600 font-bold flex items-center gap-0.5">
-                                    ✔ Saved
-                                  </span>
-                                )}
+                        {(() => {
+                          const rowBundles = getBundlesForStudent(student.school_id, student.class_id);
+                          const takenCount = items.filter((i) => getItemStatus(i) === 'ISSUED').length;
+                          const declinedCount = items.filter((i) => getItemStatus(i) === 'DECLINED').length;
+                          const dueCount = items.filter((i) => getItemStatus(i) === 'PENDING').length;
+
+                          if (items.length === 0 && rowBundles.length === 0) {
+                            return (
+                              <div className={`w-full h-[165px] p-3 text-center text-[11px] text-slate-400 italic rounded-xl border flex items-center justify-center ${cardHighlightClass}`}>
+                                No books mapped for this class
                               </div>
-                              <div className="flex items-center gap-2">
-                                {(() => {
-                                  const rowBundles = getBundlesForStudent(student.school_id, student.class_id);
-                                  if (rowBundles.length === 0) return null;
-                                  const primaryBundle = rowBundles.find((b) => (parseInt(b.remaining_qty) || 0) > 0) || rowBundles[0];
-                                  return (
+                            );
+                          }
+
+                          return (
+                            <div className={`w-full h-[165px] rounded-xl p-2.5 flex flex-col transition-all ${cardHighlightClass}`}>
+                              {/* Header with Bundle badge, 3-state counts, Assign Bundle button & Quick Actions */}
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold pb-1.5 mb-1 border-b border-slate-200 shrink-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {student.bundle_code && (
+                                    <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 font-bold text-[9px]" title={student.bundle_name || student.bundle_code}>
+                                      📦 {student.bundle_code}
+                                    </span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200" title="Taken (Normal)">
+                                    ✓ {takenCount}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 line-through" title="Not Taken (Line Cut)">
+                                    {declinedCount}
+                                  </span>
+                                  <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border ${dueCount > 0 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-slate-50 text-slate-400 border-slate-200'}`} title="Due Books">
+                                    <AlertTriangle className="w-2.5 h-2.5" /> {dueCount} Due
+                                  </span>
+                                  {savingStatus[student.id] === 'saving' && (
+                                    <span className="text-[10px] text-blue-600 font-bold animate-pulse">
+                                      Saving...
+                                    </span>
+                                  )}
+                                  {savingStatus[student.id] === 'saved' && (
+                                    <span className="text-[10px] text-emerald-600 font-bold">
+                                      ✔ Saved
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {rowBundles.length > 0 && (
                                     <>
                                       <button
                                         type="button"
                                         disabled={applyBundleMutation.isPending}
-                                        onClick={() => applyBundleMutation.mutate({ bundleId: primaryBundle.id, studentId: student.id })}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 font-bold text-[10px] transition disabled:opacity-50"
-                                        title={`Apply ${primaryBundle.bundle_name} (₹${primaryBundle.bundle_price})`}
+                                        onClick={() => openAssignBundleModal(student)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-600 text-white hover:bg-purple-700 font-bold text-[10px] transition disabled:opacity-50 shadow-2xs"
+                                        title="Assign / Edit Bundle Books (Taken, Not Taken, Due)"
                                       >
                                         <Package className="w-3 h-3" />
-                                        <span>Apply Bundle</span>
+                                        <span>{student.bundle_id ? 'Bundle' : 'Assign Bundle'}</span>
                                       </button>
-                                      <span className="text-slate-300">•</span>
+                                      <span className="text-slate-300">&bull;</span>
                                     </>
-                                  );
-                                })()}
-                                <button
-                                  type="button"
-                                  onClick={() => handleInlineToggleAll(student, true)}
-                                  className="text-blue-600 hover:text-blue-800 hover:underline font-bold"
-                                >
-                                  Select All
-                                </button>
-                                <span className="text-slate-300">•</span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleInlineToggleAll(student, false)}
-                                  className="text-slate-500 hover:text-slate-700 hover:underline font-medium"
-                                >
-                                  Clear
-                                </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInlineSetAllStatus(student, 'ISSUED')}
+                                    className="text-blue-600 hover:text-blue-800 hover:underline font-bold"
+                                    title="Mark all books as Taken"
+                                  >
+                                    All Taken
+                                  </button>
+                                  <span className="text-slate-300">&bull;</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleInlineSetAllStatus(student, 'PENDING')}
+                                    className="text-amber-700 hover:text-amber-900 hover:underline font-semibold"
+                                    title="Mark all books as Due"
+                                  >
+                                    All Due
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Scrollable sub-lines occupying the rest of the 165px height */}
+                              <div className="flex-1 overflow-y-auto space-y-1 pr-1 divide-y divide-slate-100">
+                                {items.length === 0 ? (
+                                  <div className="h-full flex items-center justify-center text-[11px] text-slate-400 italic">
+                                    Click &ldquo;Assign Bundle&rdquo; above to assign books
+                                  </div>
+                                ) : (
+                                  items.map((it, idx) => {
+                                    const itemSt = getItemStatus(it);
+                                    const isTaken = itemSt === 'ISSUED';
+                                    const isCut = itemSt === 'DECLINED';
+                                    const isDue = itemSt === 'PENDING';
+                                    return (
+                                      <div
+                                        key={idx}
+                                        className={`flex items-center gap-1.5 pt-1 pb-0.5 px-1.5 rounded transition ${
+                                          isTaken
+                                            ? 'bg-blue-50/60 text-slate-900'
+                                            : isCut
+                                            ? 'bg-slate-100/80 text-slate-400'
+                                            : 'bg-amber-50/70 text-amber-950'
+                                        }`}
+                                      >
+                                        {/* 3-State Compact Buttons: Taken | Cut (Not Taken) | Due */}
+                                        <div className="inline-flex items-center rounded border border-slate-200 bg-white overflow-hidden shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleInlineSetItemStatus(student, idx, 'ISSUED')}
+                                            title="Book Taken (Normal)"
+                                            className={`px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                              isTaken ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'
+                                            }`}
+                                          >
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleInlineSetItemStatus(student, idx, 'DECLINED')}
+                                            title="Not Taken (Line Cut)"
+                                            className={`px-1.5 py-0.5 text-[10px] font-bold border-x border-slate-200 transition ${
+                                              isCut ? 'bg-slate-700 text-white' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                            }`}
+                                          >
+                                            <Minus className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleInlineSetItemStatus(student, idx, 'PENDING')}
+                                            title="Not Available / Due (Due Sign)"
+                                            className={`px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                              isDue ? 'bg-amber-500 text-white' : 'text-slate-400 hover:bg-amber-50 hover:text-amber-700'
+                                            }`}
+                                          >
+                                            <AlertTriangle className="w-3 h-3" />
+                                          </button>
+                                        </div>
+
+                                        <span
+                                          className={`truncate flex-1 text-[11px] font-semibold ${
+                                            isCut ? 'line-through text-slate-400 decoration-slate-600 decoration-2' : ''
+                                          }`}
+                                          title={it.name}
+                                        >
+                                          {it.name}
+                                        </span>
+
+                                        {isDue && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleInlineToggleDuePaid(student, idx)}
+                                            title={it.due_paid ? 'Money already paid for this Due book (Click to mark Unpaid)' : 'Click if student already paid money for this Due book'}
+                                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded border text-[9px] font-extrabold shrink-0 transition cursor-pointer ${
+                                              it.due_paid
+                                                ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                                : 'bg-amber-100 text-amber-800 border-amber-300 hover:bg-amber-200'
+                                            }`}
+                                          >
+                                            <AlertTriangle className="w-2.5 h-2.5" />
+                                            <span>{it.due_paid ? 'DUE • ₹PAID' : 'DUE'}</span>
+                                          </button>
+                                        )}
+
+                                        <span className="text-[10px] text-slate-400 font-mono shrink-0 hidden sm:inline">
+                                          #{it.code}
+                                        </span>
+                                        <span className={`text-[11px] font-bold shrink-0 ${isCut ? 'line-through text-slate-400' : 'text-slate-800'}`}>
+                                          ₹{it.price}
+                                        </span>
+                                      </div>
+                                    );
+                                  })
+                                )}
                               </div>
                             </div>
-
-                            {/* Scrollable sub-lines occupying the rest of the 165px height */}
-                            <div className="flex-1 overflow-y-auto space-y-1 pr-1.5 divide-y divide-slate-100">
-                              {items.map((it, idx) => {
-                                const isOut = it.status === 'OUT_OF_STOCK';
-                                return (
-                                  <label
-                                    key={idx}
-                                    className={`flex items-center gap-2 pt-1 pb-0.5 px-1.5 rounded transition select-none cursor-pointer ${
-                                      it.purchased
-                                        ? 'bg-blue-50/70 text-slate-900 font-medium'
-                                        : isOut
-                                        ? 'opacity-40 text-slate-400 line-through'
-                                        : 'text-slate-500 hover:bg-white'
-                                    }`}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={Boolean(it.purchased)}
-                                      disabled={isOut}
-                                      onChange={() => handleInlineToggle(student, idx)}
-                                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                                    />
-                                    <span className="truncate flex-1 text-[11px] font-semibold" title={it.name}>
-                                      {it.name}
-                                    </span>
-                                    <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                                      ({it.subject || '-'})
-                                    </span>
-                                    <span className="text-[10px] text-slate-400 font-mono shrink-0">
-                                      #{it.code}
-                                    </span>
-                                    <span className="text-[11px] font-bold text-slate-800 shrink-0">
-                                      ₹{it.price}
-                                    </span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </td>
 
                       {/* 3. Fees & Payment Card: Exact h-[165px], breathing gap above Save, Blue Save button */}
@@ -1945,68 +2085,132 @@ export default function StudentsManager() {
 
             {/* Checklist items list */}
             <div className="flex-1 overflow-y-auto p-5 space-y-2">
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                Mark Items Delivered / Purchased:
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
+                  <span>Book Status Per Bundle:</span>
+                  {selectedStudent.bundle_name && (
+                    <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] normal-case">
+                      📦 {selectedStudent.bundle_name} ({selectedStudent.bundle_code})
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setChecklistItems((prev) => prev.map((it) => applyStatusToItem(it, 'ISSUED')))}
+                    className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                  >
+                    All Taken
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistItems((prev) => prev.map((it) => applyStatusToItem(it, 'DECLINED')))}
+                    className="px-2 py-1 rounded bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 line-through"
+                  >
+                    All Not Taken
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistItems((prev) => prev.map((it) => applyStatusToItem(it, 'PENDING')))}
+                    className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
+                  >
+                    All Due
+                  </button>
+                </div>
               </div>
 
               {checklistItems.map((item, idx) => {
-                const isOutOfStock = item.status === 'OUT_OF_STOCK';
+                const itemSt = getItemStatus(item);
+                const isTaken = itemSt === 'ISSUED';
+                const isCut = itemSt === 'DECLINED';
+                const isDue = itemSt === 'PENDING';
                 return (
                   <div
                     key={idx}
-                    className={`p-3 rounded-xl border flex items-center justify-between transition ${
-                      item.purchased
-                        ? 'border-blue-400 bg-blue-50/40 shadow-xs'
-                        : isOutOfStock
-                        ? 'border-slate-200 bg-slate-50 opacity-60'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${
+                      isTaken
+                        ? 'border-blue-300 bg-blue-50/40 shadow-xs'
+                        : isCut
+                        ? 'border-slate-200 bg-slate-100/70'
+                        : 'border-amber-300 bg-amber-50/40'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        checked={item.purchased}
-                        disabled={isOutOfStock}
-                        onChange={() => toggleItem(idx)}
-                        className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      />
-                      <div>
-                        <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                          <span>{item.name}</span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                          <span className={isCut ? 'line-through text-slate-400 decoration-slate-600 decoration-2' : ''}>
+                            {item.name}
+                          </span>
                           <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-slate-100 text-slate-600">
                             {item.item_type || 'BOOK'}
                           </span>
+                          {isDue && (
+                            <button
+                              type="button"
+                              onClick={() => toggleModalDuePaid(idx)}
+                              title={item.due_paid ? 'Advance Paid for this Due book (click to mark Unpaid)' : 'Click if money already paid for this Due book'}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-extrabold cursor-pointer transition ${
+                                item.due_paid
+                                  ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                  : 'bg-amber-100 text-amber-800 border-amber-300 hover:bg-amber-200'
+                              }`}
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>{item.due_paid ? 'DUE • ₹ PAID (Click to Unpaid)' : 'DUE (Click if ₹ Paid)'}</span>
+                            </button>
+                          )}
+                          {isCut && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">
+                              NOT TAKEN
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          Code: {item.code} {item.subject ? `&bull; ${item.subject}` : ''}
+                          Code: {item.code} {item.subject ? `• ${item.subject}` : ''}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="text-right">
-                        <div className="text-xs font-bold text-slate-900">₹{parseFloat(item.price).toFixed(2)}</div>
-                        <div className="text-[10px]">
-                          {item.purchased ? (
-                            <span className="text-emerald-600 font-semibold">YES &bull; Purchased</span>
-                          ) : isOutOfStock ? (
-                            <span className="text-red-500 font-semibold">OUT OF STOCK</span>
-                          ) : (
-                            <span className="text-slate-400">Not Purchased</span>
-                          )}
-                        </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      <div className={`text-xs font-bold font-mono ${isCut ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                        ₹{parseFloat(item.price).toFixed(2)}
                       </div>
 
-                      {!isOutOfStock && (
+                      <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden shadow-2xs">
                         <button
                           type="button"
-                          onClick={() => markOutOfStock(idx)}
-                          title="Mark Out of Stock"
-                          className="p-1 rounded text-slate-400 hover:text-amber-600 hover:bg-amber-50"
+                          onClick={() => setModalItemStatus(idx, 'ISSUED')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold transition ${
+                            isTaken ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                          }`}
+                          title="Book Taken (Normal)"
                         >
-                          <Ban className="w-3.5 h-3.5" />
+                          <Check className="w-3 h-3" />
+                          <span>Taken</span>
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => setModalItemStatus(idx, 'DECLINED')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold border-x border-slate-200 transition ${
+                            isCut ? 'bg-slate-700 text-white' : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title="Book Not Taken (Line Cut)"
+                        >
+                          <Minus className="w-3 h-3" />
+                          <span>Not Taken</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setModalItemStatus(idx, 'PENDING')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold transition ${
+                            isDue ? 'bg-amber-500 text-white' : 'text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+                          }`}
+                          title="Book Unavailable / Due (Due Sign)"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>Due</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -2148,14 +2352,24 @@ export default function StudentsManager() {
 
               {(() => {
                 const modalBundles = getBundlesForStudent(schoolId, classId);
+                const selectedRegBundle = modalBundles.find((b) => String(b.id) === String(registerForm.bundle_id));
+                const regBundleItems = selectedRegBundle ? (selectedRegBundle.items_json || selectedRegBundle.items || []) : [];
                 return modalBundles.length > 0 ? (
-                  <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 space-y-1.5">
+                  <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2">
                     <label className="block text-xs font-bold text-purple-900">
-                      Select Book Bundle (Auto-selects Kit Items)
+                      Select Book Bundle (Assigns Kit Books &amp; Status)
                     </label>
                     <select
                       value={registerForm.bundle_id}
-                      onChange={(e) => setRegisterForm({ ...registerForm, bundle_id: e.target.value })}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const nextBundle = modalBundles.find((b) => String(b.id) === String(nextId));
+                        setRegisterForm({
+                          ...registerForm,
+                          bundle_id: nextId,
+                          item_statuses: nextBundle ? buildDefaultBundleStatuses(nextBundle) : {}
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-purple-300 rounded-lg text-xs bg-white font-semibold text-purple-950 outline-none"
                     >
                       <option value="">-- None (Manual Checklist Selection) --</option>
@@ -2165,6 +2379,76 @@ export default function StudentsManager() {
                         </option>
                       ))}
                     </select>
+
+                    {selectedRegBundle && regBundleItems.length > 0 && (
+                      <div className="max-h-40 overflow-y-auto space-y-1 pt-1 border-t border-purple-200/80">
+                        {regBundleItems.map((bItem, bIdx) => {
+                          const code = (bItem.item_code || bItem.code || '').toString().trim().toUpperCase();
+                          const { item_status: st, due_paid: duePaid } = getBundleStatusEntry(registerForm.item_statuses?.[code]);
+                          return (
+                            <div key={bIdx} className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded-lg border border-purple-100 text-[11px]">
+                              <span className={`truncate flex-1 font-semibold ${st === 'DECLINED' ? 'line-through text-slate-400' : 'text-slate-800'}`}>
+                                {bItem.item_name || bItem.name}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {st === 'PENDING' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRegisterForm((prev) => ({
+                                      ...prev,
+                                      item_statuses: {
+                                        ...prev.item_statuses,
+                                        [code]: { item_status: 'PENDING', due_paid: !duePaid }
+                                      }
+                                    }))}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                      duePaid
+                                        ? 'bg-emerald-600 text-white border-emerald-700'
+                                        : 'bg-amber-50 text-amber-800 border-amber-300'
+                                    }`}
+                                    title="Toggle if Due book money is already paid"
+                                  >
+                                    {duePaid ? '₹ Paid' : 'Unpaid'}
+                                  </button>
+                                )}
+                                <div className="inline-flex rounded border border-slate-200 overflow-hidden shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setRegisterForm((prev) => ({
+                                      ...prev,
+                                      item_statuses: { ...prev.item_statuses, [code]: { item_status: 'ISSUED', due_paid: false } }
+                                    }))}
+                                    className={`px-1.5 py-0.5 text-[10px] font-bold ${st === 'ISSUED' ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:bg-emerald-50'}`}
+                                  >
+                                    Taken
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRegisterForm((prev) => ({
+                                      ...prev,
+                                      item_statuses: { ...prev.item_statuses, [code]: { item_status: 'DECLINED', due_paid: false } }
+                                    }))}
+                                    className={`px-1.5 py-0.5 text-[10px] font-bold border-x border-slate-200 ${st === 'DECLINED' ? 'bg-slate-700 text-white' : 'text-slate-500 hover:bg-slate-100'}`}
+                                  >
+                                    Cut
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRegisterForm((prev) => ({
+                                      ...prev,
+                                      item_statuses: { ...prev.item_statuses, [code]: { item_status: 'PENDING', due_paid: false } }
+                                    }))}
+                                    className={`px-1.5 py-0.5 text-[10px] font-bold ${st === 'PENDING' ? 'bg-amber-500 text-white' : 'text-slate-500 hover:bg-amber-50'}`}
+                                  >
+                                    Due
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 ) : null;
               })()}
@@ -2522,6 +2806,276 @@ export default function StudentsManager() {
           </div>
         </div>
       )}
+
+      {/* Assign Book Bundle & Per-Book Status Modal */}
+      {bundleModalStudent && (() => {
+        const available = getBundlesForStudent(bundleModalStudent.school_id, bundleModalStudent.class_id);
+        const activeBundle = available.find((b) => String(b.id) === String(bundleModalBundleId)) || available[0];
+        const bItems = activeBundle ? (activeBundle.items_json || activeBundle.items || []) : [];
+
+        let takenCnt = 0;
+        let cutCnt = 0;
+        let dueCnt = 0;
+        let bundleBillTotal = 0;
+
+        bItems.forEach((bi) => {
+          const code = (bi.item_code || bi.code || '').toString().trim().toUpperCase();
+          const { item_status: st, due_paid: duePaid } = getBundleStatusEntry(bundleItemStatuses[code]);
+          const qtyPer = Math.max(1, parseInt(bi.qty_per_bundle) || 1);
+          const price = parseFloat(bi.price) || 0;
+          if (st === 'ISSUED') {
+            takenCnt += 1;
+            bundleBillTotal += price * qtyPer;
+          } else if (st === 'DECLINED') {
+            cutCnt += 1;
+          } else {
+            dueCnt += 1;
+            if (duePaid) bundleBillTotal += price * qtyPer;
+          }
+        });
+
+        const setAllBundleModalStatus = (statusVal) => {
+          const next = {};
+          bItems.forEach((bi) => {
+            const code = (bi.item_code || bi.code || '').toString().trim().toUpperCase();
+            if (!code) return;
+            const qtyPer = Math.max(1, parseInt(bi.qty_per_bundle) || 1);
+            const hasPacked = (parseInt(bi.prepared_qty) || 0) > 0;
+            const rem = parseInt(bi.remaining_qty) || 0;
+            const isOut = hasPacked && rem < qtyPer;
+            next[code] = {
+              item_status: (statusVal === 'ISSUED' && isOut) ? 'PENDING' : statusVal,
+              due_paid: false
+            };
+          });
+          setBundleItemStatuses(next);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-purple-50/60">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <Package className="w-5 h-5 text-purple-600" />
+                    <span>Assign Bundle &amp; Book Status:</span>
+                    <span className="text-purple-700">{bundleModalStudent.student_name}</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    ID: {bundleModalStudent.student_id} &bull; {bundleModalStudent.class_grade} (Sec {bundleModalStudent.section || 'A'})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBundleModalStudent(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-200 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 flex-1 overflow-y-auto space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Select Book Bundle</label>
+                  <select
+                    value={bundleModalBundleId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const nextB = available.find((b) => String(b.id) === String(nextId));
+                      setBundleModalBundleId(nextId);
+                      setBundleItemStatuses(buildDefaultBundleStatuses(nextB, bundleModalStudent.items_checklist, bundleModalStudent.bundle_id));
+                    }}
+                    className="w-full px-3 py-2 border border-purple-300 rounded-lg text-xs bg-white font-semibold text-purple-950 outline-none focus:ring-2 focus:ring-purple-500"
+                  >
+                    {available.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.bundle_name} ({b.bundle_code}) — ₹{parseFloat(b.bundle_price || 0).toFixed(0)} ({b.remaining_qty} ready)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Legend & Quick Buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-semibold text-slate-700">✓ Taken = Normal</span>
+                    <span className="font-semibold text-slate-500 line-through">Not Taken = Line Cut</span>
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-800">
+                      <AlertTriangle className="w-3 h-3 text-amber-600" />
+                      Due = Due Sign
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setAllBundleModalStatus('ISSUED')}
+                      className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[10px]"
+                    >
+                      All Taken
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllBundleModalStatus('DECLINED')}
+                      className="px-2 py-1 rounded bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 text-[10px] line-through"
+                    >
+                      All Cut
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllBundleModalStatus('PENDING')}
+                      className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 text-[10px]"
+                    >
+                      All Due
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bundle Books List */}
+                <div className="space-y-2">
+                  {bItems.map((bi, idx) => {
+                    const code = (bi.item_code || bi.code || '').toString().trim().toUpperCase();
+                    const qtyPer = Math.max(1, parseInt(bi.qty_per_bundle) || 1);
+                    const hasPacked = (parseInt(bi.prepared_qty) || 0) > 0;
+                    const rem = parseInt(bi.remaining_qty) || 0;
+                    const isOut = hasPacked && rem < qtyPer;
+                    const { item_status: currentSt, due_paid: duePaid } = getBundleStatusEntry(bundleItemStatuses[code]);
+                    const isTaken = currentSt === 'ISSUED';
+                    const isCut = currentSt === 'DECLINED';
+                    const isDue = currentSt === 'PENDING';
+
+                    return (
+                      <div
+                        key={code || idx}
+                        className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${
+                          isTaken
+                            ? 'border-emerald-200 bg-emerald-50/30'
+                            : isCut
+                            ? 'border-slate-200 bg-slate-100/70'
+                            : 'border-amber-300 bg-amber-50/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-xs font-bold ${isCut ? 'line-through text-slate-400 decoration-slate-600 decoration-2' : 'text-slate-900'}`}>
+                              {bi.item_name || bi.name}
+                            </span>
+                            {isDue && (
+                              <button
+                                type="button"
+                                onClick={() => setBundleItemStatuses((prev) => ({
+                                  ...prev,
+                                  [code]: { item_status: 'PENDING', due_paid: !duePaid }
+                                }))}
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-extrabold cursor-pointer transition ${
+                                  duePaid
+                                    ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                    : 'bg-amber-100 text-amber-800 border-amber-300 hover:bg-amber-200'
+                                }`}
+                                title="Click to toggle if money for this Due book is already paid"
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>{duePaid ? 'DUE • ₹ PAID' : 'DUE (Click if ₹ Paid)'}</span>
+                              </button>
+                            )}
+                            {isOut && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold">
+                                Out of Stock in Bundle
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            <span className="font-mono">{code}</span> &bull; {bi.subject || '-'} &bull; Qty: {qtyPer} &bull; ₹{parseFloat(bi.price || 0).toFixed(2)}
+                            {hasPacked && (
+                              <span className={`ml-2 font-semibold ${rem > 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                                ({rem} left)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0">
+                          <button
+                            type="button"
+                            disabled={isOut}
+                            onClick={() => setBundleItemStatuses((prev) => ({ ...prev, [code]: { item_status: 'ISSUED', due_paid: false } }))}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                              isTaken ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                            }`}
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Taken</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBundleItemStatuses((prev) => ({ ...prev, [code]: { item_status: 'DECLINED', due_paid: false } }))}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold border-x border-slate-200 transition ${
+                              isCut ? 'bg-slate-700 text-white' : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Minus className="w-3 h-3" />
+                            <span>Not Taken</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBundleItemStatuses((prev) => ({ ...prev, [code]: { item_status: 'PENDING', due_paid: duePaid } }))}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold transition ${
+                              isDue ? 'bg-amber-500 text-white' : 'text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>Due</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                    ✓ {takenCnt} Taken
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-300 font-bold line-through">
+                    {cutCnt} Not Taken
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold">
+                    <AlertTriangle className="w-3 h-3 text-amber-600" />
+                    {dueCnt} Due
+                  </span>
+                  <span className="font-extrabold text-slate-900 ml-1">
+                    Bill Total: ₹{bundleBillTotal.toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBundleModalStudent(null)}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-200 text-slate-700 hover:bg-slate-300 transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applyBundleMutation.isPending || !activeBundle}
+                    onClick={() => applyBundleMutation.mutate({
+                      bundleId: activeBundle.id,
+                      studentId: bundleModalStudent.id,
+                      itemStatuses: bundleItemStatuses
+                    })}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-sm transition disabled:opacity-50"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>{applyBundleMutation.isPending ? 'Assigning...' : 'Assign Bundle & Save'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Student Bill / Fee Invoice Modal */}
       <StudentBillModal

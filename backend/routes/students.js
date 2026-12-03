@@ -676,6 +676,7 @@ router.post('/', async (req, res) => {
       email,
       auto_check_all,
       bundle_id,
+      item_statuses,
       concession,
       concession_reason,
       paid_amount,
@@ -811,7 +812,8 @@ router.post('/', async (req, res) => {
         await applyBundleToStudentRecord({
           bundle,
           student,
-          actorName
+          actorName,
+          itemStatuses: item_statuses || null
         });
       }
     }
@@ -889,6 +891,7 @@ router.patch('/:id/checklist', async (req, res) => {
         if (match) {
           const nextStatus = resolveItemStatus(match);
           const isIssued = nextStatus === 'ISSUED';
+          const isDuePaid = nextStatus === 'PENDING' && Boolean(match.due_paid);
           const itemPrice = parseFloat(match.price !== undefined ? match.price : item.price) || 0;
           const itemQty = Math.max(1, parseInt(match.qty !== undefined ? match.qty : item.qty) || 1);
 
@@ -899,10 +902,11 @@ router.patch('/:id/checklist', async (req, res) => {
             price: itemPrice,
             source_type: match.source_type || item.source_type || 'BUNDLE',
             purchased: isIssued,
+            due_paid: isDuePaid,
             item_status: nextStatus,
             status: isIssued ? 'YES' : (nextStatus === 'DECLINED' ? 'DECLINED' : (match.status === 'OUT_OF_STOCK' ? 'OUT_OF_STOCK' : 'NO')),
-            reason: match.reason !== undefined ? match.reason : (isIssued ? 'Issued' : (nextStatus === 'DECLINED' ? 'Declined by Student' : 'Pending Delivery')),
-            subtotal: isIssued ? (itemPrice * itemQty) : 0
+            reason: match.reason !== undefined ? match.reason : (isIssued ? 'Issued' : (nextStatus === 'DECLINED' ? 'Declined by Student' : (isDuePaid ? 'Due (Advance Paid)' : 'Pending Delivery'))),
+            subtotal: (isIssued || isDuePaid) ? (itemPrice * itemQty) : 0
           };
         }
         return item;
@@ -916,6 +920,7 @@ router.patch('/:id/checklist', async (req, res) => {
         seenExisting.add(uCode);
         const nextStatus = resolveItemStatus(u);
         const isIssued = nextStatus === 'ISSUED';
+        const isDuePaid = nextStatus === 'PENDING' && Boolean(u.due_paid);
         const itemPrice = parseFloat(u.price) || 0;
         const itemQty = Math.max(1, parseInt(u.qty) || 1);
         currentItems.push({
@@ -928,10 +933,11 @@ router.patch('/:id/checklist', async (req, res) => {
           price: itemPrice,
           qty: itemQty,
           purchased: isIssued,
+          due_paid: isDuePaid,
           item_status: nextStatus,
           status: isIssued ? 'YES' : (nextStatus === 'DECLINED' ? 'DECLINED' : 'NO'),
-          reason: isIssued ? 'Issued' : (nextStatus === 'DECLINED' ? 'Declined by Student' : 'Pending Delivery'),
-          subtotal: isIssued ? (itemPrice * itemQty) : 0
+          reason: isIssued ? 'Issued' : (nextStatus === 'DECLINED' ? 'Declined by Student' : (isDuePaid ? 'Due (Advance Paid)' : 'Pending Delivery')),
+          subtotal: (isIssued || isDuePaid) ? (itemPrice * itemQty) : 0
         });
       }
     }

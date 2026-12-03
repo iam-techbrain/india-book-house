@@ -297,6 +297,19 @@ async function ensureSchemaColumns(sequelize) {
     console.warn('Schema migration notice (book_bundle_items):', err.message);
   }
 
+  try {
+    const studentItemsDesc = await queryInterface.describeTable('student_items');
+    if (!studentItemsDesc.due_paid) {
+      await queryInterface.addColumn('student_items', 'due_paid', {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+      });
+    }
+  } catch (err) {
+    console.warn('Schema migration notice (student_items):', err.message);
+  }
+
   // Drop deprecated tables replaced by the clean Items -> Bundles -> Students flow
   for (const deprecatedTable of ['master_roles', 'school_stocks', 'school_dispatch_logs']) {
     try {

@@ -238,6 +238,7 @@ router.get('/school-books', async (req, res) => {
           sold_qty: 0,
           sale_amount: 0,
           pending_qty: 0,
+          declined_qty: 0,
           payment_due_qty: 0
         };
         const rem = parseInt(it.stock_qty) || 0;
@@ -247,6 +248,7 @@ router.get('/school-books', async (req, res) => {
         soldBooks += u.sold_qty;
         totalBooks += tot;
         pendingIssueBooks += u.pending_qty;
+        declinedBooks += (u.declined_qty || 0);
         paymentDueBooks += u.payment_due_qty;
         saleAmount += u.sale_amount;
 
@@ -266,6 +268,7 @@ router.get('/school-books', async (req, res) => {
           sold_books: u.sold_qty,
           due_books: u.pending_qty,
           pending_issue_books: u.pending_qty,
+          declined_books: u.declined_qty || 0,
           payment_due_books: u.payment_due_qty,
           sale_amount: u.sale_amount
         });
@@ -506,6 +509,242 @@ router.get('/stock-logs', async (req, res) => {
   } catch (error) {
     console.error('[Reports Route Error - Stock Logs]:', error);
     return sendError(res, 'Failed to fetch stock logs', 500, error.message);
+  }
+});
+
+// Student-Wise Bundle Book Status Report (Taken = Normal, Not Taken = Strikethrough, Due = Due Sign)
+router.get('/student-bundle-books', async (req, res) => {
+  try {
+    const { school_id, class_id, section_id, bundle_id, status_filter, search } = req.query;
+    const andConditions = [];
+
+    if (school_id && school_id !== 'ALL' && school_id !== 'GLOBAL') {
+      const parsedSid = parseInt(school_id);
+      if (!isNaN(parsedSid)) andConditions.push({ school_id: parsedSid });
+    }
+    if (class_id) {
+      const parsedCid = parseInt(class_id.toString().replace(/[^0-9]/g, ''));
+      if (!isNaN(parsedCid)) andConditions.push({ class_id: parsedCid });
+    }
+    if (section_id) {
+      const secStr = section_id.toString().trim().toUpperCase();
+      if (['A', 'B', 'C', 'D'].includes(secStr)) {
+        andConditions.push({ section: secStr });
+      } else {
+        const parsedSec = parseInt(secStr);
+        if (!isNaN(parsedSec)) andConditions.push({ section_id: parsedSec });
+      }
+    }
+    if (bundle_id && bundle_id !== 'ALL') {
+      if (bundle_id === 'UNASSIGNED') {
+        andConditions.push({ bundle_id: null });
+      } else {
+        const parsedBid = parseInt(bundle_id);
+        if (!isNaN(parsedBid)) andConditions.push({ bundle_id: parsedBid });
+      }
+    }
+    if (search && search.trim() !== '') {
+      const q = `%${search.trim()}%`;
+      andConditions.push({
+        [Op.or]: [
+          { student_name: { [Op.like]: q } },
+          { student_id: { [Op.like]: q } },
+          { father_name: { [Op.like]: q } },
+          { school_name: { [Op.like]: q } },
+          { bundle_name: { [Op.like]: q } },
+          { bundle_code: { [Op.like]: q } }
+        ]
+      });
+    }
+
+    const whereClause = andConditions.length > 0 ? { [Op.and]: andConditions } : {};
+
+    const [students, allBundles, allBundleItems] = await Promise.all([
+      Student.findAll({
+        where: whereClause,
+        order: [['school_name', 'ASC'], ['class_id', 'ASC'], ['section_id', 'ASC'], ['student_name', 'ASC']],
+        raw: true
+      }),
+      BookBundle.findAll({
+        order: [['school_id', 'ASC'], ['class_id', 'ASC'], ['id', 'DESC']],
+        raw: true
+      }),
+      BookBundleItem.findAll({
+        order: [['id', 'ASC']],
+        raw: true
+      })
+    ]);
+
+    const studentPks = students.map((s) => s.id);
+    const studentItemsRows = studentPks.length > 0
+      ? await StudentItem.findAll({
+          where: { student_pk: studentPks },
+          order: [['id', 'ASC']],
+          raw: true
+        })
+      : [];
+
+    const studentItemsByPk = new Map();
+    for (const row of studentItemsRows) {
+      if (!studentItemsByPk.has(row.student_pk)) studentItemsByPk.set(row.student_pk, []);
+      studentItemsByPk.get(row.student_pk).push(row);
+    }
+
+    const bundleById = new Map();
+    for (const b of allBundles) bundleById.set(b.id, b);
+
+    const bundleItemsByBundleId = new Map();
+    for (const bi of allBundleItems) {
+      if (!bundleItemsByBundleId.has(bi.bundle_id)) bundleItemsByBundleId.set(bi.bundle_id, []);
+      bundleItemsByBundleId.get(bi.bundle_id).push(bi);
+    }
+
+    let totalBooksTaken = 0;
+    let totalBooksNotTaken = 0;
+    let totalBooksDue = 0;
+    let bundleAssignedStudents = 0;
+    let studentsWithDue = 0;
+    let studentsWithNotTaken = 0;
+
+    const studentReportRows = [];
+
+    for (const st of students) {
+      const rawItems = studentItemsByPk.get(st.id) || [];
+      const itemByCode = new Map();
+      for (const r of rawItems) {
+        const code = (r.item_code || '').toString().trim().toUpperCase();
+        if (code) itemByCode.set(code, r);
+      }
+
+      const assignedBundle = st.bundle_id ? bundleById.get(st.bundle_id) : null;
+      const templateBundleItems = st.bundle_id ? (bundleItemsByBundleId.get(st.bundle_id) || []) : [];
+      const seenCodes = new Set();
+      const books = [];
+
+      // 1. Include all books belonging to the student's assigned bundle in bundle order
+      for (const bi of templateBundleItems) {
+        const code = (bi.item_code || '').toString().trim().toUpperCase();
+        if (!code || seenCodes.has(code)) continue;
+        seenCodes.add(code);
+
+        const match = itemByCode.get(code);
+        const itemStatus = match ? resolveItemStatus(match) : 'PENDING';
+        const isDuePaid = itemStatus === 'PENDING' && Boolean(match?.due_paid);
+        const qty = match ? Math.max(1, parseInt(match.qty) || 1) : Math.max(1, parseInt(bi.qty_per_bundle) || 1);
+        const price = match ? (parseFloat(match.price) || 0) : (parseFloat(bi.price) || 0);
+
+        books.push({
+          item_code: code,
+          item_name: match?.item_name || bi.item_name || code,
+          item_type: match?.item_type || bi.item_type || 'BOOK',
+          subject: match?.subject || bi.subject || '-',
+          source_type: 'BUNDLE',
+          qty,
+          price,
+          item_status: itemStatus,
+          due_paid: isDuePaid,
+          reason: match?.remarks || (itemStatus === 'ISSUED' ? 'Taken' : (itemStatus === 'DECLINED' ? 'Not Taken' : (isDuePaid ? 'Due (Advance Paid)' : 'Due')))
+        });
+      }
+
+      // 2. Include remaining StudentItem rows (e.g. bundle items if bundle was deleted, or OTHER extra items)
+      for (const r of rawItems) {
+        const code = (r.item_code || '').toString().trim().toUpperCase();
+        if (!code || seenCodes.has(code)) continue;
+        seenCodes.add(code);
+
+        const itemStatus = resolveItemStatus(r);
+        const isDuePaid = itemStatus === 'PENDING' && Boolean(r.due_paid);
+        books.push({
+          item_code: code,
+          item_name: r.item_name || code,
+          item_type: r.item_type || 'BOOK',
+          subject: r.subject || '-',
+          source_type: r.source_type === 'OTHER' ? 'OTHER' : 'BUNDLE',
+          qty: Math.max(1, parseInt(r.qty) || 1),
+          price: parseFloat(r.price) || 0,
+          item_status: itemStatus,
+          due_paid: isDuePaid,
+          reason: r.remarks || (itemStatus === 'ISSUED' ? 'Taken' : (itemStatus === 'DECLINED' ? 'Not Taken' : (isDuePaid ? 'Due (Advance Paid)' : 'Due')))
+        });
+      }
+
+      const takenCount = books.filter((b) => b.item_status === 'ISSUED').length;
+      const notTakenCount = books.filter((b) => b.item_status === 'DECLINED').length;
+      const dueCount = books.filter((b) => b.item_status === 'PENDING').length;
+      const duePaidCount = books.filter((b) => b.item_status === 'PENDING' && b.due_paid).length;
+      const dueUnpaidCount = dueCount - duePaidCount;
+
+      // Apply optional status_filter
+      const sf = (status_filter || 'ALL').toString().toUpperCase();
+      if (sf === 'HAS_DUE' && dueCount === 0) continue;
+      if (sf === 'HAS_DECLINED' && notTakenCount === 0) continue;
+      if (sf === 'COMPLETE' && (books.length === 0 || dueCount > 0)) continue;
+      if (sf === 'ASSIGNED_ONLY' && !st.bundle_id) continue;
+
+      if (st.bundle_id) bundleAssignedStudents += 1;
+      if (dueCount > 0) studentsWithDue += 1;
+      if (notTakenCount > 0) studentsWithNotTaken += 1;
+      totalBooksTaken += takenCount;
+      totalBooksNotTaken += notTakenCount;
+      totalBooksDue += dueCount;
+
+      studentReportRows.push({
+        id: st.id,
+        student_id: st.student_id,
+        student_name: st.student_name,
+        father_name: st.father_name,
+        school_id: st.school_id,
+        school_name: st.school_name,
+        class_id: st.class_id,
+        class_grade: st.class_grade,
+        section: st.section,
+        bundle_id: st.bundle_id || null,
+        bundle_code: st.bundle_code || assignedBundle?.bundle_code || null,
+        bundle_name: st.bundle_name || assignedBundle?.bundle_name || null,
+        total_books_count: books.length,
+        taken_count: takenCount,
+        not_taken_count: notTakenCount,
+        due_count: dueCount,
+        due_paid_count: duePaidCount,
+        due_unpaid_count: dueUnpaidCount,
+        has_due: dueCount > 0,
+        payment_status: st.payment_status,
+        net_payable: parseFloat(st.net_payable) || 0,
+        paid_amount: parseFloat(st.paid_amount) || 0,
+        due_amount: parseFloat(st.due_amount) || 0,
+        books
+      });
+    }
+
+    // Filter bundles dropdown to match school/class filter if provided
+    const filteredBundles = allBundles.filter((b) => {
+      if (school_id && school_id !== 'ALL' && school_id !== 'GLOBAL' && Number(b.school_id) !== parseInt(school_id)) {
+        return false;
+      }
+      if (class_id) {
+        const parsedCid = parseInt(class_id.toString().replace(/[^0-9]/g, ''));
+        if (!isNaN(parsedCid) && Number(b.class_id) !== parsedCid) return false;
+      }
+      return true;
+    });
+
+    return sendSuccess(res, {
+      summary: {
+        total_students: studentReportRows.length,
+        bundle_assigned_students: bundleAssignedStudents,
+        total_books_taken: totalBooksTaken,
+        total_books_not_taken: totalBooksNotTaken,
+        total_books_due: totalBooksDue,
+        students_with_due_count: studentsWithDue,
+        students_with_not_taken_count: studentsWithNotTaken
+      },
+      bundles: filteredBundles,
+      students: studentReportRows
+    }, 'Student bundle book report generated successfully', 200);
+  } catch (error) {
+    console.error('[Reports Route Error - Student Bundle Books]:', error);
+    return sendError(res, 'Failed to generate student bundle book report', 500, error.message);
   }
 });
 

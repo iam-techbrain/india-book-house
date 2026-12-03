@@ -72,6 +72,11 @@ const StudentItem = sequelize.define('StudentItem', {
     allowNull: false,
     defaultValue: 'PENDING'
   },
+  due_paid: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false
+  },
   subtotal: {
     type: DataTypes.FLOAT,
     allowNull: false,

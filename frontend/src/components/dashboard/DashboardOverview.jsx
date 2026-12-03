@@ -8,7 +8,8 @@ import {
   CheckCircle2,
   ArrowUpRight,
   Database,
-  UserCog
+  UserCog,
+  BarChart3
 } from 'lucide-react';
 import { schoolsAPI, itemsAPI, studentsAPI, reportsAPI } from '../../services/api';
 import { APP_NAME } from '../../config/appConfig';
@@ -254,6 +255,17 @@ export default function DashboardOverview({ onNavigate }) {
                 <div className="flex items-center gap-2.5">
                   <Users className="w-4 h-4 text-indigo-600" />
                   <span>Student Rosters & Checklist</span>
+                </div>
+                <ArrowUpRight className="w-4 h-4 text-slate-400" />
+              </button>
+
+              <button
+                onClick={() => onNavigate('school-books-report')}
+                className="w-full p-3 rounded-lg border border-amber-200 hover:border-amber-400 hover:bg-amber-50/50 flex items-center justify-between text-left transition text-sm font-semibold text-slate-800"
+              >
+                <div className="flex items-center gap-2.5">
+                  <BarChart3 className="w-4 h-4 text-amber-600" />
+                  <span>Bundle &amp; Due Book Report</span>
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-slate-400" />
               </button>
