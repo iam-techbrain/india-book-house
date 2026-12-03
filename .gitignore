@@ -31,16 +31,16 @@ dist-build/
 dist-electron/
 win-unpacked/
 
-# SQLite Database & Storage (Prevent accidental commit of DB files)
-*.db
+# SQLite Temporary Lock Files (Keep actual .db / .sqlite trackable)
+# *.db
 *.db-journal
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
-backend/data/*.db
-backend/data/*.sqlite
-backend/data/*.sqlite3
+# *.sqlite
+# *.sqlite3
+# backend/data/*.db
+# backend/data/*.sqlite
+# backend/data/*.sqlite3
 
 # Environment Variables & Private Secrets
 .env
